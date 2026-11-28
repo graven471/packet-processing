@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <endian.h>
+#include <immintrin.h>
 #include <rte_memcpy.h>
 #include <stdbit.h>
 #include <stddef.h>
@@ -10,6 +11,7 @@
 
 #include <sys/types.h>
 
+#include "bit_reader.h"
 #include "rtp/parser.h"
 #include "sz/arena.h"
 #include "sz/macros.h"
@@ -70,7 +72,12 @@ get_nal_type(u8 nal) {
     u8 *ptr = sz_arena_alloc(&frame->arena, rtp_payload.len);
     if (!ptr) // todo: handle error
         return;
-    rte_memcpy(ptr, rtp_payload.ptr, rtp_payload.len);
+
+    // layout is 00 00 01 | nal_header | rest
+    ptr[0] = 0;
+    ptr[1] = 0;
+    ptr[2] = 1;
+    rte_memcpy(ptr + 3, rtp_payload.ptr, rtp_payload.len);
 }
 
 [[clang::internal_linkage]] static void handle_nal_fu_a(sz_span rtp_payload) {
@@ -141,47 +148,6 @@ h264_result h264_prepare_for_frame(usize payload_capacity, h264_frame_t *frame) 
     return SZ_H264_OK;
 }
 
-typedef struct {
-    u32 value;
-    u32 bits_read;
-} ue_result;
-
-// static inline ue_result read_ue(const u8 *data, u32 bit_pos) {
-//     u32 byte_pos = bit_pos / 8;
-//     u32 offset = bit_pos % 8;
-//
-//     u32 word;
-//     __builtin_memcpy(&word, data + byte_pos, sizeof(word));
-//
-//     word = __builtin_bswap64(word);
-//     word <<= offset;
-//
-//     const unsigned z = stdc_leading_zeros(word);
-//
-//     const u32 suffix = (word >> (31 - 2 * z)) & ((1u << z) - 1);
-//
-//     return (ue_result){.bits_read = 2 * z + 1, .value = ((1u << z) - 1) + suffix};
-// }
-//
-
-typedef struct {
-    const u8 *data;
-    u64 size_bits;
-    u64 pos; // current bit position
-    bool err;
-} bitreader;
-
-static __always_inline void br_init(bitreader *br, const u8 *data, usize size_bytes) {
-    br->data = data;
-    br->size_bits = (u64)size_bytes * 8;
-    br->pos = 0;
-    br->err = false;
-}
-
-static __always_inline unsigned get_bit(const u8 *data, u64 pos) {
-    return (data[pos >> 3] >> (7 - (pos & 7))) & 1u;
-}
-
 static bool read_ue_slow(bitreader *br, u32 *out) {
     u64 pos = br->pos;
     unsigned z = 0;
@@ -210,14 +176,14 @@ static __always_inline bool read_ue(bitreader *br, u32 *out) {
     // Exp-Golomb
     // [ leading zeros ][ 1 ][ information bits ]
     const u64 pos = br->pos;
-    if (pos >= br->size_bits)
+    if (UNLIKELY(pos >= br->size_bits))
         return false;
 
     u64 word;
     __builtin_memcpy(&word, br->data + (pos >> 3), sizeof word);
     word = __builtin_bswap64(word) << (pos & 7); // >= 57 valid bits
 
-    if (UNLIKELY(word != 0)) { // clz(0) is UB
+    if (LIKELY(word != 0)) { // clz(0) is UB
         const unsigned z = (unsigned)__builtin_clzll(word);
         if (z <= 28) { // 2z+1 <= 57
             const unsigned len = 2 * z + 1;
@@ -263,10 +229,11 @@ static inline u32 read_se_s(bitreader *br) {
 }
 
 static __always_inline u32 read_u(bitreader *br, unsigned n) {
-    if (br->err || br->pos + n > br->size_bits) {
+    if (UNLIKELY(br->err || br->pos > br->size_bits || n > br->size_bits - br->pos)) {
         br->err = true;
         return 0;
     }
+
     u64 word;
     memcpy(&word, br->data + (br->pos >> 3), sizeof word);
     word = be64toh(word) << (br->pos & 7);
@@ -384,28 +351,23 @@ static inline struct h264_vui h264_vui_parameters(bitreader *br) {
     return vui;
 }
 
-typedef struct {
-    struct h264_sps sps;
-    h264_result result;
-} h264_sps_result;
-
-sz_no_discard static inline h264_sps_result h264_parse_sps(sz_span sps_bytes) {
+sz_no_discard h264_sps_result h264_parse_sps(sz_span data) {
     h264_sps_result r = {0};
 
-    r.sps.profile_idc = sps_bytes.ptr[0];
-    r.sps.constraint_set_flags = sps_bytes.ptr[1];
-    r.sps.level_idc = sps_bytes.ptr[2];
+    r.data.profile_idc = data.ptr[0];
+    r.data.constraint_set_flags = data.ptr[1];
+    r.data.level_idc = data.ptr[2];
 
     bitreader bit_reader;
-    br_init(&bit_reader, sps_bytes.ptr + 3, sps_bytes.len - 3);
+    br_init(&bit_reader, data.ptr + 3, data.len - 3);
 
 #define ue_s() read_ue_s(&bit_reader);
 #define se_s() read_se_s(&bit_reader);
 #define u_s(n) read_u(&bit_reader, n);
 
-    r.sps.seq_parameter_set_id = ue_s();
+    r.data.seq_parameter_set_id = ue_s();
 
-    switch (r.sps.profile_idc) {
+    switch (r.data.profile_idc) {
     // (todo): use lookup table for clarity
     case 100:
     case 110:
@@ -420,26 +382,26 @@ sz_no_discard static inline h264_sps_result h264_parse_sps(sz_span sps_bytes) {
     case 139:
     case 134:
     case 135:
-        r.sps.chroma_format_idc = ue_s();
-        if (r.sps.chroma_format_idc == 3)
-            r.sps.separate_colour_plane_flag = u_s(1);
+        r.data.chroma_format_idc = ue_s();
+        if (r.data.chroma_format_idc == 3)
+            r.data.separate_colour_plane_flag = u_s(1);
 
-        r.sps.bit_depth_luma_minus8 = ue_s();
-        r.sps.bit_depth_chroma_minus8 = ue_s();
+        r.data.bit_depth_luma_minus8 = ue_s();
+        r.data.bit_depth_chroma_minus8 = ue_s();
 
-        r.sps.qpprime_y_zero_transform_bypass_flag = u_s(1);
-        r.sps.seq_scaling_matrix_present_flag = u_s(1);
+        r.data.qpprime_y_zero_transform_bypass_flag = u_s(1);
+        r.data.seq_scaling_matrix_present_flag = u_s(1);
 
-        if (r.sps.seq_scaling_matrix_present_flag) {
-            for (int i = 0; i < ((r.sps.chroma_format_idc != 3) ? 8 : 12); ++i) {
-                r.sps.seq_scaling_list_present_flag[i] = u_s(1);
-                if (r.sps.seq_scaling_list_present_flag[i]) {
+        if (r.data.seq_scaling_matrix_present_flag) {
+            for (int i = 0; i < ((r.data.chroma_format_idc != 3) ? 8 : 12); ++i) {
+                r.data.seq_scaling_list_present_flag[i] = u_s(1);
+                if (r.data.seq_scaling_list_present_flag[i]) {
                     if (i < 6)
-                        r.sps.use_default_scaling_matrix_flag[i] =
-                            scaling_list(&bit_reader, r.sps.scaling_list_4x4[i], 16);
+                        r.data.use_default_scaling_matrix_flag[i] =
+                            scaling_list(&bit_reader, r.data.scaling_list_4x4[i], 16);
                     else
-                        r.sps.use_default_scaling_matrix_flag[i] =
-                            scaling_list(&bit_reader, r.sps.scaling_list_8x8[i - 6], 64);
+                        r.data.use_default_scaling_matrix_flag[i] =
+                            scaling_list(&bit_reader, r.data.scaling_list_8x8[i - 6], 64);
                 }
             }
         }
@@ -449,50 +411,50 @@ sz_no_discard static inline h264_sps_result h264_parse_sps(sz_span sps_bytes) {
         break;
     }
 
-    r.sps.log2_max_frame_num_minus4 = ue_s();
-    r.sps.pic_order_cnt_type = ue_s();
+    r.data.log2_max_frame_num_minus4 = ue_s();
+    r.data.pic_order_cnt_type = ue_s();
 
-    if (r.sps.pic_order_cnt_type == 0) {
-        r.sps.log2_max_pic_order_cnt_lsb_minus4 = ue_s();
-    } else if (r.sps.pic_order_cnt_type == 1) {
-        r.sps.delta_pic_order_always_zero_flag = u_s(1);
-        r.sps.offset_for_non_ref_pic = se_s();
-        r.sps.offset_for_top_to_bottom_field = se_s();
-        r.sps.num_ref_frames_in_pic_order_cnt_cycle = ue_s();
+    if (r.data.pic_order_cnt_type == 0) {
+        r.data.log2_max_pic_order_cnt_lsb_minus4 = ue_s();
+    } else if (r.data.pic_order_cnt_type == 1) {
+        r.data.delta_pic_order_always_zero_flag = u_s(1);
+        r.data.offset_for_non_ref_pic = se_s();
+        r.data.offset_for_top_to_bottom_field = se_s();
+        r.data.num_ref_frames_in_pic_order_cnt_cycle = ue_s();
     }
 
-    if (r.sps.num_ref_frames_in_pic_order_cnt_cycle > 255) {
+    if (r.data.num_ref_frames_in_pic_order_cnt_cycle > 255) {
         r.result = SZ_H264_ERR_BAD_REF_FRAMES;
         return r;
     }
 
-    for (u32 i = 0; i < r.sps.num_ref_frames_in_pic_order_cnt_cycle; ++i)
-        r.sps.offset_for_ref_frame[i] = se_s();
+    for (u32 i = 0; i < r.data.num_ref_frames_in_pic_order_cnt_cycle; ++i)
+        r.data.offset_for_ref_frame[i] = se_s();
 
-    r.sps.max_num_ref_frames = ue_s();
-    r.sps.gaps_in_frame_num_value_allowed_flag = u_s(1);
-    r.sps.pic_width_in_mbs_minus1 = ue_s();
-    r.sps.pic_height_in_map_units_minus1 = ue_s();
-    r.sps.frame_mbs_only_flag = u_s(1);
+    r.data.max_num_ref_frames = ue_s();
+    r.data.gaps_in_frame_num_value_allowed_flag = u_s(1);
+    r.data.pic_width_in_mbs_minus1 = ue_s();
+    r.data.pic_height_in_map_units_minus1 = ue_s();
+    r.data.frame_mbs_only_flag = u_s(1);
 
-    if (!r.sps.frame_mbs_only_flag)
-        r.sps.mb_adaptive_frame_field_flag = u_s(1);
+    if (!r.data.frame_mbs_only_flag)
+        r.data.mb_adaptive_frame_field_flag = u_s(1);
 
-    r.sps.direct_8x8_inference_flag = u_s(1);
-    r.sps.frame_cropping_flag = u_s(1);
+    r.data.direct_8x8_inference_flag = u_s(1);
+    r.data.frame_cropping_flag = u_s(1);
 
-    if (r.sps.frame_cropping_flag) {
-        r.sps.frame_crop_left_offset = ue_s();
-        r.sps.frame_crop_right_offset = ue_s();
-        r.sps.frame_crop_top_offset = ue_s();
-        r.sps.frame_crop_bottom_offset = ue_s();
+    if (r.data.frame_cropping_flag) {
+        r.data.frame_crop_left_offset = ue_s();
+        r.data.frame_crop_right_offset = ue_s();
+        r.data.frame_crop_top_offset = ue_s();
+        r.data.frame_crop_bottom_offset = ue_s();
     }
 
-    r.sps.vui_parameters_present_flag = u_s(1);
+    r.data.vui_parameters_present_flag = u_s(1);
 
-    if (r.sps.vui_parameters_present_flag) {
-        r.sps.vui = h264_vui_parameters(&bit_reader);
-        r.sps.vui_present = true;
+    if (r.data.vui_parameters_present_flag) {
+        r.data.vui = h264_vui_parameters(&bit_reader);
+        r.data.vui_present = true;
     }
 
     if (bit_reader.err) {
@@ -520,7 +482,7 @@ static void h264_vui_dump(const struct h264_vui *vui) {
     printf("max_dec_frame_buffering: %u\n", vui->max_dec_frame_buffering);
 }
 
-static void h264_sps_dump(const struct h264_sps *sps) {
+static void h264_sps_dump(const struct h264_sequence_parameter_set *sps) {
     printf("========== H264 SPS ==========\n");
 
     printf("profile_idc: %u\n", sps->profile_idc);
@@ -584,6 +546,110 @@ static void h264_sps_dump(const struct h264_sps *sps) {
     printf("==============================\n");
 }
 
+static inline void nal_to_rbsp(u8 *dst, u8 *src, usize len) {
+    // somewhere in the src there is a pattern 00 00 03 0x
+    // i have to find that and remove it, it follows after two zeros as you can see
+    // examples:
+    // RBSP:  00 00 01
+    // EBSP:  00 00 03 01
+    // RBSP:  00 00 00
+    // EBSP:  00 00 03 00
+    // condition curr = 0x03, prev_1 = 0x00, prev_2 = 0x00, curr+1 <= 0x03
+    // what is my job ?
+    // find the pattern 00 00 and if there is 03 after that strip that
+    // and copy it to src and return
+    // but i wanna do it using avx2
+    // so its like this
+    // compare current against 0x03   -> mask a
+    // compare prev_1 against 0x00    -> mask b
+    // compare prev_2 against 0x00    -> mask c
+
+    // (todo): what if src len < 32
+    // loads src into 256-bits ymm register unaligned
+    // (todo): see if we can use aligned by first checking src % 32 == 0 since avx2 needs 32-byte
+    // alignment
+    __m256i src_v = _mm256_loadu_si256((const __m256i *)src);
+    // Broadcast 8-bit integer 0x03 to all elements of output
+    // produces something like
+    // YMM register (32 bytes):
+    // 03 03 03 03 03 03 03 03
+    // 03 03 03 03 03 03 03 03
+    // 03 03 03 03 03 03 03 03
+    // 03 03 03 03 03 03 03 03
+    __m256i v03 = _mm256_set1_epi8(0x03);
+    // compares src_v and 0x03 for equality
+    __m256i cmp = _mm256_cmpeq_epi8(src_v, v03);
+    // 0xFF corresponding byte matched, 0x00 corresponding byte didn't matched
+    u32 m03 = (u32)_mm256_movemask_epi8(cmp);
+    // set all bits in ymm register to 0
+    __m256i vz = _mm256_setzero_si256();
+    // compares src_v and 0x00 for equality
+    u32 mz = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(src_v, vz));
+    u32 candidates = m03 & (mz << 1) & (mz << 2);
+}
+
+static inline void more_rbsp_data() {
+    /*
+     - If there is no more data in the RBSP, the return value of more_rbsp_data( ) is equal to
+     FALSE.
+     - Otherwise, the RBSP data is searched for the last (least significant, right-most) bit equal
+     to 1 that is present in the RBSP. Given the position of this bit, which is the first bit
+     (rbsp_stop_one_bit) of the rbsp_trailing_bits( ) syntax structure, the following applies:
+
+     - If there is more data in an RBSP before the rbsp_trailing_bits( ) syntax structure, the
+     return value of more_rbsp_data( ) is equal to TRUE.
+
+     - Otherwise, the return value of more_rbsp_data( ) is equal to FALSE.
+     */
+}
+
+sz_no_discard h264_pps_result h264_parse_pps(sz_span data) {
+    h264_pps_result r = {0};
+
+    bitreader br;
+    br_init(&br, data.ptr, data.len);
+
+#define ue_s() read_ue_s(&br);
+#define se_s() read_se_s(&br);
+#define u_s(n) read_u(&br, n);
+
+    r.data.pic_parameter_set_id = ue_s();
+    r.data.seq_parameter_set_id = ue_s();
+    r.data.entropy_coding_mode_flag = u_s(1);
+    r.data.bottom_field_pic_order_in_frame_present_flag = u_s(1);
+    r.data.num_slice_groups_minus1 = ue_s();
+
+    // we don't support FMO
+    if (r.data.num_slice_groups_minus1 != 0) {
+        r.result = SZ_H264_UNSUPPORTED_FMO;
+        r.data = (struct h264_picture_parameter_set){0};
+        return r;
+    }
+
+    if (UNLIKELY(r.data.num_slice_groups_minus1 > 7)) {
+        r.result = SZ_H264_ERR_OUT_OF_RANGE;
+        r.data = (struct h264_picture_parameter_set){0};
+        return r;
+    }
+
+    r.data.num_ref_idx_l0_default_active_minus1 = ue_s();
+    r.data.num_ref_idx_l1_default_active_minus1 = ue_s();
+    r.data.weighted_pred_flag = u_s(1);
+    r.data.weighted_bipred_idc = u_s(1);
+    r.data.pic_init_qp_minus26 = se_s();
+    r.data.pic_init_qs_minus26 = se_s();
+    r.data.chroma_qp_index_offset = ue_s();
+    r.data.deblocking_filter_control_present_flag = u_s(1);
+    r.data.constrained_intra_pred_flag = u_s(1);
+    r.data.redundant_pic_cnt_present_flag = u_s(1);
+
+#undef ue_s
+#undef se_s
+#undef u_s
+
+    return r;
+}
+
 h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_t *frame) {
     // 96 = H264
     if (UNLIKELY((packet->payload_type != RTP_PT_H264)))
@@ -603,18 +669,20 @@ h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_
     switch (nal_type) {
     case NAL_TYPE_SINGLE:
         if ((nal & 0x1f) == H264_NAL_SPS) {
-            h264_sps_result sps_result =
-                h264_parse_sps(sz_span_subspan(payload, 1, payload.len - 1));
-            if (sps_result.result != SZ_H264_OK) {
-                printf("failed to parse sps error = %s\n", h264_result_str(sps_result.result));
-                return sps_result.result;
+            h264_sps_result sps = h264_parse_sps(sz_span_subspan(payload, 1, payload.len - 1));
+            if (sps.result != SZ_H264_OK) {
+                printf("failed to parse sps error = %s\n", h264_result_str(sps.result));
+                return sps.result;
             }
-
-            h264_sps_dump(&sps_result.sps);
+            h264_sps_dump(&sps.data);
         };
 
         if ((nal & 0x1f) == H264_NAL_PPS) {
-            // handle pps
+            h264_pps_result pps = h264_parse_pps(sz_span_subspan(payload, 1, payload.len - 1));
+            if (pps.result != SZ_H264_OK) {
+                printf("failed to parse pps error = %s\n", h264_result_str(pps.result));
+                return pps.result;
+            }
         }
 
         handle_nal_single(payload, frame);

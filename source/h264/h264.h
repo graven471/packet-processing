@@ -36,7 +36,7 @@ struct h264_hrd_parameters {
 };
 
 // refer to H264 ITU-T specs 7.3.2.1.1 Sequence parameter set data syntax
-struct h264_sps {
+struct h264_sequence_parameter_set {
     u8 profile_idc;                          /* u(8) */
     u8 constraint_set_flags;                 /* 6x u(1) */
     u8 level_idc;                            /* u(8) */
@@ -77,15 +77,12 @@ struct h264_sps {
 };
 
 // refer to H264 ITU-T specs 7.3.2.2 Picture parameter set RBSP syntax
-struct h264_pps {
+struct h264_picture_parameter_set {
     u32 pic_parameter_set_id;                        /* ue(v) */
     u32 seq_parameter_set_id;                        /* ue(v) */
     u8 entropy_coding_mode_flag;                     /* u(1) */
     u8 bottom_field_pic_order_in_frame_present_flag; /* u(1) */
     u32 num_slice_groups_minus1;                     /* ue(v) */
-    u32 slice_group_map_type;                        /* ue(v) */
-    u8 slice_group_change_direction_flag;            /* u(1) */
-    u32 slice_group_change_rate_minus1;              /* ue(v) */
     u32 pic_size_in_map_units_minus1;                /* ue(v) */
     /* i am not storing slice_group_id[i] cause i am not decoding FMO stuffs */
     u32 num_ref_idx_l0_default_active_minus1;  /* ue(v) */
@@ -99,14 +96,12 @@ struct h264_pps {
     u8 constrained_intra_pred_flag;            /* u(1) */
     u8 redundant_pic_cnt_present_flag;         /* u(1) */
     u8 transform_8x8_mode_flag;                /* u(1) */
-    u8 pic_scaling_matrix_present_flag;        /* u(1) */
-    u8 pic_scaling_list_present_flag[12];      /* u(1) */
     i32 second_chroma_qp_index_offset;         /* se(v) */
 };
 
 struct h264_decoder {
-    struct h264_sps sps[32];
-    struct h264_pps pps[256];
+    struct h264_sequence_parameter_set sps[32];
+    struct h264_picture_parameter_set pps[256];
 
     // other decoder stuffs
 };
@@ -129,7 +124,8 @@ typedef enum {
                                      // max_num_ref_frames too big
     SZ_H264_ERR_BAD_DIMENSIONS,      // zero size, crop larger than the picture
     SZ_H264_ERR_BAD_VUI,
-    SZ_H264_ERR_MISSING_PARAMETER_SET, // slice references an SPS/PPS id you never received
+    SZ_H264_UNSUPPORTED_FMO,
+    SZ_H264_ERR_MISSING_PARAMETER_SET, // slice references an SPS/PPS
 } h264_result;
 
 static inline const char *h264_result_str(h264_result r) {
@@ -144,6 +140,7 @@ static inline const char *h264_result_str(h264_result r) {
         C(SZ_H264_MEMORY_ERROR)
         C(SZ_H264_ERR_TRUNCATED)
         C(SZ_H264_ERR_BAD_NAL)
+        C(SZ_H264_UNSUPPORTED_FMO)
         C(SZ_H264_ERR_OUT_OF_RANGE)
         C(SZ_H264_ERR_UNSUPPORTED_PROFILE)
         C(SZ_H264_ERR_UNSUPPORTED_CHROMA)
@@ -157,6 +154,18 @@ static inline const char *h264_result_str(h264_result r) {
     }
     return "SZ_H264_UNKNOWN";
 }
+
+#define H264_DEFINE_RESULT(name, T)                                                                \
+    typedef struct {                                                                               \
+        T data;                                                                                    \
+        h264_result result;                                                                        \
+    } name
+
+H264_DEFINE_RESULT(h264_sps_result, struct h264_sequence_parameter_set);
+H264_DEFINE_RESULT(h264_pps_result, struct h264_picture_parameter_set);
+
+sz_no_discard h264_sps_result h264_parse_sps(sz_span data);
+sz_no_discard h264_pps_result h264_parse_pps(sz_span data);
 
 h264_result h264_prepare_for_frame(size_t payload_capacity, h264_frame_t *frame);
 h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_t *frame);
