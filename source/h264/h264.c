@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <endian.h>
 #include <immintrin.h>
+#include <mmintrin.h>
 #include <rte_memcpy.h>
 #include <stdbit.h>
 #include <stddef.h>
@@ -402,9 +403,9 @@ sz_no_discard h264_sps_result h264_parse_sps(sz_span data) {
                     else
                         r.data.use_default_scaling_matrix_flag[i] =
                             scaling_list(&bit_reader, r.data.scaling_list_8x8[i - 6], 64);
-                }
-            }
-        }
+                } // <- if r.data.seq_scaling_list_present_flag[i]
+            } // <- for loop
+        } // <- if r.data.seq_scaling_matrix_present_flag
         break;
 
     default:
@@ -546,7 +547,50 @@ static void h264_sps_dump(const struct h264_sequence_parameter_set *sps) {
     printf("==============================\n");
 }
 
-static inline void nal_to_rbsp(u8 *dst, u8 *src, usize len) {
+// returns zero when failed otherwise returns number of bytes copied into dst
+static inline usize nal_to_rbsp_scalar(u8 *dst, const u8 *src, usize len) {
+    if (len == 0 || dst == nullptr || src == nullptr)
+        return 0;
+    /*
+      0  1  2  3  4  5  6  7  8  9  10  11  12  13  14  15  16
+      0h 0h 33 4d 5A 00 00 03 01 0h 0h  0f  00  00  03  02  0H
+      |__________________|  n |__________________|   n  |____|
+          copy these          ^  copy these             ^ copy these
+                               src after 1 run           src after sec run
+
+     [0............6] [7] [8............13] [14] [15.............16]
+        COPY         SKIP      COPY         SKIP       COPY
+     */
+    usize zeros = 0;
+    usize bytes_written = 0;
+
+    for (usize i = 0; i < len; ++i) {
+        if (zeros == 0x02 && src[i] == 0x03 && i < (len - 1) && src[i + 1] <= 0x03) {
+            __builtin_memcpy(dst, src, i);
+            dst += i;
+            bytes_written += i;
+            src += (i + 1);
+            len -= (i + 1);
+            zeros = 0;
+            i = 0;
+        }
+
+        if (src[i] == 0)
+            ++zeros;
+        else
+            zeros = 0;
+    }
+
+    // copy the remaining bytes when loop finishes without encountering another EBP
+    if (len > 0) {
+        __builtin_memcpy(dst, src, len);
+        bytes_written += len;
+    }
+
+    return bytes_written;
+}
+
+static inline void nal_to_rbsp_avx2(u8 *dst, const u8 *src, usize len) {
     // somewhere in the src there is a pattern 00 00 03 0x
     // i have to find that and remove it, it follows after two zeros as you can see
     // examples:
@@ -570,22 +614,79 @@ static inline void nal_to_rbsp(u8 *dst, u8 *src, usize len) {
     // alignment
     __m256i src_v = _mm256_loadu_si256((const __m256i *)src);
     // Broadcast 8-bit integer 0x03 to all elements of output
-    // produces something like
-    // YMM register (32 bytes):
-    // 03 03 03 03 03 03 03 03
-    // 03 03 03 03 03 03 03 03
-    // 03 03 03 03 03 03 03 03
-    // 03 03 03 03 03 03 03 03
-    __m256i v03 = _mm256_set1_epi8(0x03);
     // compares src_v and 0x03 for equality
-    __m256i cmp = _mm256_cmpeq_epi8(src_v, v03);
+    __m256i cmp = _mm256_cmpeq_epi8(src_v, _mm256_set1_epi8(0x03));
     // 0xFF corresponding byte matched, 0x00 corresponding byte didn't matched
     u32 m03 = (u32)_mm256_movemask_epi8(cmp);
     // set all bits in ymm register to 0
-    __m256i vz = _mm256_setzero_si256();
     // compares src_v and 0x00 for equality
-    u32 mz = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(src_v, vz));
-    u32 candidates = m03 & (mz << 1) & (mz << 2);
+    // _mm256_movemask_epi8 extracts the MSB bit 7 of each byte in 256-bit vector and
+    // pack the bits into u32 are we not lossing the info ? no because when compare success
+    // it stores FF which is 0b11111111 in binary and if compare fails it stores 0b00000000
+    // so every success byte MSB will be 1
+    u32 mz = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(src_v, _mm256_setzero_si256()));
+    // src[i] == 00 AND src[i + 1] == 00 AND src[i + 2] == 03
+    u32 candidates = mz & (mz >> 1) & (m03 >> 2);
+
+    // why 0xFC because we wanna compare our src_v with <= 0x03 and there is one pattern
+    // for byte 00 to 03 upper 6-bits are set to 0 for 04 bit 6 is set to 1
+    // and 0xFC in binary is 11111100 so if we AND a byte with 0xFC this will happen
+    // 0x00 & 0xFC = 00, 0x01 & 0xFC = 00, 0x02 & 0xFC = 0x00, 0x03 & 0xFC = 00, 0x04 & 0xFC = 0x04
+    // because as we know AND needs 1, 1 in both value to produce 1
+    // gt3 contains 0x00 if original byte was <= 0x03
+    // A nonzero value if origninal byte was > 0x03
+    __m256i gt3 = _mm256_and_si256(src_v, _mm256_set1_epi8(0xFC));
+    // compare each byte in in gt3 against zero the result will be
+    // if original byte <= 0x03 => 0xFF
+    // if original byte > 0x03  => 0x00
+    __m256i gt3_cmp = _mm256_cmpeq_epi8(gt3, _mm256_setzero_si256());
+    // 1 if src[i] <= 0x03, 0 if src[i] > 0x03
+    u32 mle3 = (u32)_mm256_movemask_epi8(gt3_cmp);
+
+    u32 valid = candidates & (mle3 >> 3);
+    // actual bytes to remove
+    u32 remove_mask = valid << 2;
+
+    u32 keep_mask = ~remove_mask;
+    // casting u32 to u16 discards upper 16 bits so we don't need mask
+    u16 keep_lo = (u16)keep_mask;
+    // same here we shift by 16 so bit 31 becomes bit 16 and cast to u16 to keep lower 16-bits
+    u16 keep_hi = (u16)(keep_mask >> 16);
+
+    u8 arr[32];
+    // why 0x80 because when VPSHUFB encounters a control byte with bit 7 set, it writes
+    // ox00 into corresponding destination byte we need this for remaining uninitialized
+    // elements of arr
+    __builtin_memset(arr, 0x80, sizeof arr);
+
+    u32 n_lo = 0;
+    u32 n_hi = 0;
+
+    while (keep_lo != 0) {
+        u32 i = stdc_trailing_zeros(keep_lo);
+        arr[n_lo++] = (u8)i;
+        // clears the lowest set bit
+        keep_lo &= (keep_lo - 1);
+    }
+
+    while (keep_hi != 0) {
+        u32 i = stdc_trailing_zeros(keep_hi);
+        arr[16 + n_hi++] = (u8)i;
+        // clears the lowest set bit
+        keep_hi &= (keep_hi - 1);
+    }
+
+    __m256i control_v = _mm256_loadu_si256((const __m256i *)arr);
+    __m256i compacted_v = _mm256_shuffle_epi8(src_v, control_v);
+
+    __m128i lo = _mm256_castsi256_si128(compacted_v);
+    __m128i hi = _mm256_extracti128_si256(compacted_v, 1);
+
+    _mm_storeu_si128((__m128i_u *)dst, lo);
+    _mm_storeu_si128((__m128i_u *)((dst + n_lo)), hi);
+
+    src += 32;
+    dst += n_lo + n_hi;
 }
 
 static inline void more_rbsp_data() {

@@ -1,0 +1,53 @@
+ src = PPS RTP payload
+ m03 = a ymm register where every byte is set to 0x03 but m03 is the actual bitmask _mm256_movemask_epi8 u32 value
+ mz = a ymm register where every byte is set to 0x00  same its a bitmask produced by _mm256_movemask_epi8 u32 value
+ r03 = result of m03 actual mask
+ rz = result of mz actual mask
+ idx:  0  1  2  3  4  5  6  7  8  9  10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25  26  27  28  29  30  31
+ src:  0H 00 0F AA 00 FH 0H 03 44 00 03  03  44  D4  B4  00  00  03  01  0H  03  0F  0F  00  03  0H  03  0H  00  0F  E4  A4
+ m03:  00 00 00 00 00 00 00 FF 00 00 FF  FF  00  00  00  00  00  FF  00  00  FF  00  00  00  FF  00  FF  00  00  00  00  00
+ mz:   00 FF 00 00 FF 00 00 00 00 FF 00  00  00  00  00  FF  FF  00  00  00  00  00  00  FF  00  00  00  00  FF  00  00  00
+
+ _mm256_movemask_epi8:
+ what it does it that whatever _mm256_cmpeq_epi8 produces it examines and extracts bit 7 MSB from each byte
+ r03:       Bit index 31 ................ 0
+ set bits:  26, 24, 20, 17, 11, 10, 7 => 0b00000101000100100000110010000000 = 0x05108380
+ `every set bit in r03 corresponds to the byte index in src where value was 0x03`
+ r03 bit i <==> src[i] == 03
+
+ r0:       Bit index 31 ................. 0
+ set bits: 28, 23, 15, 16, 9, 4, 1 => 0b00010000100000011000001000010010 = 0x10818212
+ `every set bit in r0 corresponds to the byte index in src where value was 0x00`
+ r0 bit i <==> src[i] == 00
+
+ now we want to find a pattern 00 00 03
+
+ src[i] == 00 AND src[i + 1] == 00 AND src[i + 2] == 03
+ we can do r0 AND (r0 >> 1) AND (r03 >> 2)
+
+ r0       = 0b00010000100000011000001000010010
+ r0 >> 1  = 0b00001000010000001100000100001001
+ r03      = 0b00000101000100100000110010000000
+ r03 >> 2 = 0b00000001010001001000001100100000
+
+ now i need a mask of <= 03
+ 03 in binary 0b00000011
+ 00 in binary 0b00000000
+ 04 in binary 0b00000100
+
+ so if i have a mask of 0xFC which is 0b11111100 and doing AND with src then the result will be 0x00 for
+ bits <= 0x03 and some other value for bits > 0x3
+ then if we compare that result with all zeros i.e. ymm register where every byte is 0
+ we will have 0xFF -> if src[i] <= 0x03 and 00 if src[i] > 0x03
+
+ a0xFC => src AND 0xFC result in gt3
+ idx:  0  1  2  3  4  5  6  7  8  9  10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25  26  27  28  29  30  31
+ src:  0H 00 0F AA 00 FH 0H 03 44 00 03  03  44  D4  B4  00  00  03  01  0H  03  0F  0F  00  03  0H  03  0H  00  0F  E4  A4
+ a0xFC:?? 00 ?? ?? 00 ?? ?? 00 ?? 00 00  00  ??  ??  ??  00  00  00  00  ??  00  ??  ??  00  00  ??  00  ??  00  ??  00  00
+ 00:   00 00 00 00 00 00 00 00 00 00 00  00  00  00  00  00  00  00  00  00  00  00  00  00  00  00  00  00  00  00  00  00
+ Cgt3: 00 FF 00 00 FF 00 00 FF 00 FF FF  FF  00  00  00  FF  FF  FF  FF  00  FF  00  00  FF  FF  00  FF  00  FF  00  FF  FF
+
+  gl3: Bit index 0 ................ 31
+  set bits:      31, 30, 28, 26, 24, 23, 20, 18, 17, 16, 15, 11, 10, 9, 7, 4, 1
+                 0b11010101100101111000111010010010 = 0xd5978e92
+                 gl3 i <==> src[i] <= 0x03
