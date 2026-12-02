@@ -100,7 +100,7 @@ rtp_parse_result rtp_parse(sz_span rtp, struct rtp_packet *_Nonnull out) {
 
     out->payload = sz_span_subspan(rtp, offset, payload_len);
 
-    if (sz_span_dangling(out->payload))
+    if (sz_span_is_null(out->payload))
         return RTP_PARSE_TRUNCATED; /* (todo): change error code */
 
     return RTP_PARSE_OK;

@@ -5,8 +5,8 @@
 
 #include "sz/sz_types.h"
 
-typedef struct {
-    const uint8_t *ptr;
+typedef struct sz_span {
+    const u8 *ptr;
     usize len;
 } sz_span;
 
@@ -19,7 +19,7 @@ typedef struct {
     return self.len == 0;
 }
 
-[[clang::always_inline, gnu::const]] bool static inline sz_span_dangling(sz_span self) {
+[[clang::always_inline, gnu::const]] bool static inline sz_span_is_null(sz_span self) {
     return self.ptr == nullptr;
 }
 
@@ -55,7 +55,7 @@ typedef struct {
 
 [[clang::always_inline, gnu::const]] const static inline uint8_t *sz_span_at(sz_span self,
                                                                              usize index) {
-    if (index > self.len) [[clang::unlikely]]
+    if (index >= self.len) [[clang::unlikely]]
         return nullptr;
     return &self.ptr[index];
 }
