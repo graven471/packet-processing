@@ -311,6 +311,10 @@ static inline struct h264_vui h264_vui_parameters(bitreader *br) {
             vui.colour_primaries = read_u(br, 1);
             vui.transfer_characteristics = read_u(br, 1);
             vui.matrix_coefficients = read_u(br, 1);
+        } else {
+            vui.colour_primaries = 2;
+            vui.transfer_characteristics = 2;
+            vui.matrix_coefficients = 2;
         }
     }
 
@@ -547,6 +551,81 @@ static void h264_sps_dump(const struct h264_sequence_parameter_set *sps) {
     printf("==============================\n");
 }
 
+static inline void h264_pps_dump(const struct h264_picture_parameter_set *pps) {
+    printf("========== H264 PPS ==========\n");
+
+    printf("pic_parameter_set_id: %u\n", pps->pic_parameter_set_id);
+    printf("seq_parameter_set_id: %u\n", pps->seq_parameter_set_id);
+
+    printf("entropy_coding_mode_flag: %u\n", pps->entropy_coding_mode_flag);
+    printf("bottom_field_pic_order_in_frame_present_flag: %u\n",
+           pps->bottom_field_pic_order_in_frame_present_flag);
+
+    printf("num_slice_groups_minus1: %u\n", pps->num_slice_groups_minus1);
+    printf("pic_size_in_map_units_minus1: %u\n", pps->pic_size_in_map_units_minus1);
+
+    printf("num_ref_idx_l0_default_active_minus1: %u\n", pps->num_ref_idx_l0_default_active_minus1);
+    printf("num_ref_idx_l1_default_active_minus1: %u\n", pps->num_ref_idx_l1_default_active_minus1);
+
+    printf("weighted_pred_flag: %u\n", pps->weighted_pred_flag);
+    printf("weighted_bipred_idc: %u\n", pps->weighted_bipred_idc);
+
+    printf("pic_init_qp_minus26: %d\n", pps->pic_init_qp_minus26);
+    printf("pic_init_qs_minus26: %d\n", pps->pic_init_qs_minus26);
+    printf("chroma_qp_index_offset: %d\n", pps->chroma_qp_index_offset);
+
+    printf("deblocking_filter_control_present_flag: %u\n",
+           pps->deblocking_filter_control_present_flag);
+
+    printf("constrained_intra_pred_flag: %u\n", pps->constrained_intra_pred_flag);
+    printf("redundant_pic_cnt_present_flag: %u\n", pps->redundant_pic_cnt_present_flag);
+
+    printf("transform_8x8_mode_flag: %u\n", pps->transform_8x8_mode_flag);
+    printf("second_chroma_qp_index_offset: %d\n", pps->second_chroma_qp_index_offset);
+
+    for (int i = 0; i < 12; ++i) {
+        printf("pic_scaling_list_present_flag[%d]: %u\n", i, pps->pic_scaling_list_present_flag[i]);
+    }
+
+    for (int i = 0; i < 6; ++i) {
+        if (!pps->pic_scaling_list_present_flag[i])
+            continue;
+
+        printf("use_default_scaling_matrix_4x4_flag[%d]: %u\n",
+               i,
+               pps->use_default_scaling_matrix_4x4_flag[i]);
+
+        printf("scaling_list4x4[%d]:\n", i);
+
+        for (int j = 0; j < 16; ++j) {
+            printf("%3u ", pps->scaling_list4x4[i][j]);
+
+            if ((j + 1) % 4 == 0)
+                printf("\n");
+        }
+    }
+
+    for (int i = 0; i < 6; ++i) {
+        if (!pps->pic_scaling_list_present_flag[i + 6])
+            continue;
+
+        printf("use_default_scaling_matrix_8x8_flag[%d]: %u\n",
+               i,
+               pps->use_default_scaling_matrix_8x8_flag[i]);
+
+        printf("scaling_list8x8[%d]:\n", i);
+
+        for (int j = 0; j < 64; ++j) {
+            printf("%3u ", pps->scaling_list8x8[i][j]);
+
+            if ((j + 1) % 8 == 0)
+                printf("\n");
+        }
+    }
+
+    printf("==============================\n");
+}
+
 // returns zero when failed otherwise returns number of bytes copied into dst
 static inline usize nal_to_rbsp_scalar(u8 *dst, const u8 *src, usize len) {
     if (len == 0 || dst == nullptr || src == nullptr)
@@ -590,7 +669,8 @@ static inline usize nal_to_rbsp_scalar(u8 *dst, const u8 *src, usize len) {
     return bytes_written;
 }
 
-static inline void nal_to_rbsp_avx2(u8 *dst, const u8 *src, usize len) {
+[[clang::unavailable("WIP")]] static inline void nal_to_rbsp_avx2(u8 *dst, const u8 *src,
+                                                                  usize len) {
     // somewhere in the src there is a pattern 00 00 03 0x
     // i have to find that and remove it, it follows after two zeros as you can see
     // examples:
@@ -689,10 +769,10 @@ static inline void nal_to_rbsp_avx2(u8 *dst, const u8 *src, usize len) {
     dst += n_lo + n_hi;
 }
 
-static inline void more_rbsp_data() {
+static inline bool more_rbsp_data(const bitreader *br) {
     /*
      - If there is no more data in the RBSP, the return value of more_rbsp_data( ) is equal to
-     FALSE.
+       FALSE.
      - Otherwise, the RBSP data is searched for the last (least significant, right-most) bit equal
      to 1 that is present in the RBSP. Given the position of this bit, which is the first bit
      (rbsp_stop_one_bit) of the rbsp_trailing_bits( ) syntax structure, the following applies:
@@ -702,13 +782,33 @@ static inline void more_rbsp_data() {
 
      - Otherwise, the return value of more_rbsp_data( ) is equal to FALSE.
      */
+
+    usize last = (br->size_bits >> 3) - 1;
+    unsigned zeros = __builtin_ctz((unsigned)br->data[last]);
+
+    return br->pos < br->size_bits - zeros - 1;
 }
 
-sz_no_discard h264_pps_result h264_parse_pps(sz_span data) {
+sz_no_discard h264_pps_result
+h264_parse_pps(sz_span data, const struct h264_sequence_parameter_set sps_table[32]) {
     h264_pps_result r = {0};
 
+    for (usize i = 0; i < data.len; ++i)
+        printf("0x%X ", data.ptr[i]);
+    printf("\n");
+
+    u8 rbsp_data[data.len + 7] = {};
+
+    usize rbsp_len = nal_to_rbsp_scalar(rbsp_data, data.ptr, data.len);
+
+    if (rbsp_len == 0) {
+        r.result = SZ_H264_INTERNAL_ERROR; /* (todo): add nal_to_rbsp error */
+        r.data = (struct h264_picture_parameter_set){0};
+        return r;
+    }
+
     bitreader br;
-    br_init(&br, data.ptr, data.len);
+    br_init(&br, rbsp_data, rbsp_len);
 
 #define ue_s() read_ue_s(&br);
 #define se_s() read_se_s(&br);
@@ -733,21 +833,58 @@ sz_no_discard h264_pps_result h264_parse_pps(sz_span data) {
         return r;
     }
 
+    const struct h264_sequence_parameter_set *sps = &sps_table[r.data.seq_parameter_set_id];
+
     r.data.num_ref_idx_l0_default_active_minus1 = ue_s();
     r.data.num_ref_idx_l1_default_active_minus1 = ue_s();
+
     r.data.weighted_pred_flag = u_s(1);
-    r.data.weighted_bipred_idc = u_s(1);
+    r.data.weighted_bipred_idc = u_s(2);
+
     r.data.pic_init_qp_minus26 = se_s();
     r.data.pic_init_qs_minus26 = se_s();
-    r.data.chroma_qp_index_offset = ue_s();
+    r.data.chroma_qp_index_offset = se_s();
+
     r.data.deblocking_filter_control_present_flag = u_s(1);
     r.data.constrained_intra_pred_flag = u_s(1);
     r.data.redundant_pic_cnt_present_flag = u_s(1);
+
+    if (more_rbsp_data(&br)) {
+        r.data.transform_8x8_mode_flag = u_s(1);
+        r.data.pic_scaling_matrix_present_flag = u_s(1);
+
+        if (r.data.pic_scaling_matrix_present_flag) {
+            for (u8 i = 0;
+                 i < 6 + ((sps->chroma_format_idc != 3) ? 2 : 6) * r.data.transform_8x8_mode_flag;
+                 i++) {
+                r.data.pic_scaling_list_present_flag[i] = u_s(1);
+
+                if (r.data.pic_scaling_list_present_flag[i]) {
+                    if (i < 6)
+                        r.data.use_default_scaling_matrix_4x4_flag[i] =
+                            scaling_list(&br, r.data.scaling_list4x4[i], 16);
+                    else
+                        r.data.use_default_scaling_matrix_8x8_flag[i - 6] =
+                            scaling_list(&br, r.data.scaling_list4x4[i - 6], 64);
+                } // <- if r.data.pic_scaling_list_present_flag[i]
+            } // <- for loop
+        } // <- if r.data.transform_8x8_mode_flag
+        r.data.second_chroma_qp_index_offset = se_s();
+    } // <- more_rbsp_data(&br)
+
+    //(todo): rbsp_trailing_bits()
+
+    if (br.err) {
+        r.result = SZ_H264_ERR_TRUNCATED;
+        r.data = (struct h264_picture_parameter_set){0};
+        return r;
+    }
 
 #undef ue_s
 #undef se_s
 #undef u_s
 
+    r.result = SZ_H264_OK;
     return r;
 }
 
@@ -769,21 +906,29 @@ h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_
 
     switch (nal_type) {
     case NAL_TYPE_SINGLE:
+        struct h264_decoder decoder = {0};
         if ((nal & 0x1f) == H264_NAL_SPS) {
             h264_sps_result sps = h264_parse_sps(sz_span_subspan(payload, 1, payload.len - 1));
             if (sps.result != SZ_H264_OK) {
                 printf("failed to parse sps error = %s\n", h264_result_str(sps.result));
                 return sps.result;
             }
+            decoder.sps[sps.data.seq_parameter_set_id] = sps.data;
             h264_sps_dump(&sps.data);
         };
 
         if ((nal & 0x1f) == H264_NAL_PPS) {
-            h264_pps_result pps = h264_parse_pps(sz_span_subspan(payload, 1, payload.len - 1));
+            sz_span pps_payload = sz_span_subspan(payload, 1, payload.len - 1);
+            if (sz_span_dangling(pps_payload))
+                return SZ_H264_MEMORY_ERROR;
+
+            h264_pps_result pps = h264_parse_pps(pps_payload, decoder.sps);
             if (pps.result != SZ_H264_OK) {
                 printf("failed to parse pps error = %s\n", h264_result_str(pps.result));
                 return pps.result;
             }
+            h264_pps_dump(&pps.data);
+            decoder.pps[pps.data.pic_parameter_set_id] = pps.data;
         }
 
         handle_nal_single(payload, frame);

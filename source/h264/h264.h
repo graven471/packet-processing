@@ -97,6 +97,12 @@ struct h264_picture_parameter_set {
     u8 redundant_pic_cnt_present_flag;         /* u(1) */
     u8 transform_8x8_mode_flag;                /* u(1) */
     i32 second_chroma_qp_index_offset;         /* se(v) */
+    u8 pic_scaling_list_present_flag[12];      /* u(1) */
+    u8 pic_scaling_matrix_present_flag;        /* u(1) */
+    u8 scaling_list4x4[6][16];
+    u8 scaling_list8x8[6][64];
+    bool use_default_scaling_matrix_4x4_flag[6];
+    bool use_default_scaling_matrix_8x8_flag[6];
 };
 
 struct h264_decoder {
@@ -165,7 +171,8 @@ H264_DEFINE_RESULT(h264_sps_result, struct h264_sequence_parameter_set);
 H264_DEFINE_RESULT(h264_pps_result, struct h264_picture_parameter_set);
 
 sz_no_discard h264_sps_result h264_parse_sps(sz_span data);
-sz_no_discard h264_pps_result h264_parse_pps(sz_span data);
+sz_no_discard h264_pps_result
+h264_parse_pps(sz_span data, const struct h264_sequence_parameter_set sps_table[32]);
 
 h264_result h264_prepare_for_frame(size_t payload_capacity, h264_frame_t *frame);
 h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_t *frame);
