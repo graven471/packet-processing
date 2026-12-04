@@ -919,7 +919,7 @@ h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_
 
         if ((nal & 0x1f) == H264_NAL_PPS) {
             sz_span pps_payload = sz_span_subspan(payload, 1, payload.len - 1);
-            if (sz_span_dangling(pps_payload))
+            if (sz_span_is_null(pps_payload))
                 return SZ_H264_MEMORY_ERROR;
 
             h264_pps_result pps = h264_parse_pps(pps_payload, decoder.sps);
