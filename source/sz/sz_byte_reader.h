@@ -90,7 +90,7 @@ static inline sz_reader_u8_result sz_reader_read_u8(sz_reader *self) {
     return sz_ok(sz_reader_u8_result, *byte);
 }
 
-static inline sz_reader_u16_result sz_reader_read_u16_le(sz_reader *self) {
+static inline sz_reader_u16_result __sz_reader_read_u16(sz_reader *self, bool b_is_big_endian) {
     u16 word;
     if (!sz_reader_can_read(self, sizeof word))
         return sz_err(sz_reader_u16_result, SZ_READER_ERR_EOF);
@@ -98,62 +98,53 @@ static inline sz_reader_u16_result sz_reader_read_u16_le(sz_reader *self) {
     __builtin_memcpy(&word, &self->span.ptr[self->pos], sizeof word);
     self->pos += sizeof word;
 
-    return sz_ok(sz_reader_u16_result, le16toh(word));
+    return sz_ok(sz_reader_u16_result, b_is_big_endian ? be16toh(word) : le16toh(word));
+}
+
+static inline sz_reader_u16_result sz_reader_read_u16_le(sz_reader *self) {
+    return __sz_reader_read_u16(self, false);
 }
 
 static inline sz_reader_u16_result sz_reader_read_u16_be(sz_reader *self) {
-    u16 word;
-    if (!sz_reader_can_read(self, sizeof word))
-        return sz_err(sz_reader_u16_result, SZ_READER_ERR_EOF);
+    return __sz_reader_read_u16(self, true);
+}
 
-    __builtin_memcpy(&word, &self->span.ptr[self->pos], sizeof word);
-    self->pos += sizeof word;
+static inline sz_reader_u32_result __sz_reader_read_u32(sz_reader *self, bool b_is_big_endian) {
+    u32 dword;
+    if (!sz_reader_can_read(self, sizeof dword))
+        return sz_err(sz_reader_u32_result, SZ_READER_ERR_EOF);
 
-    return sz_ok(sz_reader_u16_result, be16toh(word));
+    __builtin_memcpy(&dword, &self->span.ptr[self->pos], sizeof dword);
+    self->pos += sizeof dword;
+
+    return sz_ok(sz_reader_u32_result, b_is_big_endian ? be32toh(dword) : le32toh(dword));
 }
 
 static inline sz_reader_u32_result sz_reader_read_u32_le(sz_reader *self) {
-    u32 dword;
-    if (!sz_reader_can_read(self, sizeof dword))
-        return sz_err(sz_reader_u32_result, SZ_READER_ERR_EOF);
-
-    __builtin_memcpy(&dword, &self->span.ptr[self->pos], sizeof dword);
-    self->pos += sizeof dword;
-
-    return sz_ok(sz_reader_u32_result, le32toh(dword));
+    return __sz_reader_read_u32(self, false);
 }
 
 static inline sz_reader_u32_result sz_reader_read_u32_be(sz_reader *self) {
-    u32 dword;
-    if (!sz_reader_can_read(self, sizeof dword))
-        return sz_err(sz_reader_u32_result, SZ_READER_ERR_EOF);
+    return __sz_reader_read_u32(self, true);
+}
 
-    __builtin_memcpy(&dword, &self->span.ptr[self->pos], sizeof dword);
-    self->pos += sizeof dword;
+static inline sz_reader_u64_result __sz_reader_read_u64(sz_reader *self, bool b_is_big_endian) {
+    u64 qword;
+    if (!sz_reader_can_read(self, sizeof qword))
+        return sz_err(sz_reader_u64_result, SZ_READER_ERR_EOF);
 
-    return sz_ok(sz_reader_u32_result, be32toh(dword));
+    __builtin_memcpy(&qword, &self->span.ptr[self->pos], sizeof qword);
+    self->pos += sizeof qword;
+
+    return sz_ok(sz_reader_u64_result, b_is_big_endian ? be64toh(qword) : le64toh(qword));
 }
 
 static inline sz_reader_u64_result sz_reader_read_u64_le(sz_reader *self) {
-    u64 qword;
-    if (!sz_reader_can_read(self, sizeof qword))
-        return sz_err(sz_reader_u64_result, SZ_READER_ERR_EOF);
-
-    __builtin_memcpy(&qword, &self->span.ptr[self->pos], sizeof qword);
-    self->pos += sizeof qword;
-
-    return sz_ok(sz_reader_u64_result, le64toh(qword));
+    return __sz_reader_read_u64(self, false);
 }
 
 static inline sz_reader_u64_result sz_reader_read_u64_be(sz_reader *self) {
-    u64 qword;
-    if (!sz_reader_can_read(self, sizeof qword))
-        return sz_err(sz_reader_u64_result, SZ_READER_ERR_EOF);
-
-    __builtin_memcpy(&qword, &self->span.ptr[self->pos], sizeof qword);
-    self->pos += sizeof qword;
-
-    return sz_ok(sz_reader_u64_result, be64toh(qword));
+    return __sz_reader_read_u64(self, true);
 }
 
 static inline sz_reader_span_result sz_reader_peek(const sz_reader *self, const usize n) {

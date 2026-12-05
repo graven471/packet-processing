@@ -42,6 +42,8 @@
 #include "sz/arena.h"
 #include "sz/macros.h"
 #include "sz/span.h"
+#include "sz/sz_result.h"
+#include "sz/sz_string.h"
 #include "sz/sz_types.h"
 #include "sz/sz_vector.h"
 #include "vk/vk_init.h"
@@ -150,11 +152,15 @@ int main(int argc, char **argv) {
     struct rte_mbuf *rx_pkts[nb_pkts];
     bool b_is_initialized = false;
 
-    /*
-     * what is the problem ?
-     * i need an storage to store the one frame payload
-     * it should not reset until the frame is completed and i used it
-     */
+    sz_string name = sz_unwrap(sz_string_with_capacity(16));
+    sz_string_push(&name, 0x48);
+    sz_string_push(&name, 'e');
+    sz_string_push(&name, 'y');
+
+    printf("%s\n", sz_string_begin(&name));
+
+    sz_string_c_str(&name);
+    printf("%s\n", name.data);
 
     while (1) {
         u16 nb = rte_eth_rx_burst(config.port_id, 0, rx_pkts, nb_pkts);
