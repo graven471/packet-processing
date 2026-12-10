@@ -1,108 +1,16 @@
 #pragma once
 
-#include <assert.h>
-#include <stdio.h>
-
-#include "h264/h264.h"
-#include "sz/common.h"
 #if !defined(__GNUC__) && !defined(__clang__)
 #error "sz: requires GCC or Clang"
 #endif
 
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "sz/common.h"
 #include "sz/sz_result.h"
 #include "sz/sz_types.h"
-
-/*
- problem:
-  C strings are weird null terminator no len info etc
-  so I wanna write my own "fancy" version while preserving compatibility with C strings.
-
-  so what exactly is a String at low level ?
-
-  it just contigious bytes of blob it's meaning comes from "ASCII"
-  consider this for example:
-
-  0x1000: 0x41, 0x1001: 0x70, 0x1002: 0x70, 0x1003: 6C, 0x1004: 65
-  in memory 0x656C707041 (little-endian)
-
-  but Ascii gives this a meaning where
-
-  41 -> A, 70 -> p -> 70 -> p -> 108 -> l -> 101 -> e
-  Apple
-
-  without ascii its just digits
-
-  valid ascii digits are 0 <= x <= 127
-
-  how do we track length of the string ?
-  well in C it uses "null terminator" which is "\0" most of the
-  C stdlib functions read until it hits "\0" printf also btw but what if
-  there is no "\0" then it will keep reading until it access out of bound memory
-  or crashes its UB
-
-  I don't want \0 in my sz_string well for core type instead I wanna track
-  length using len field and for compatibility I will provide c_str method
-  which will just slap \0 after len.
-
-  so how will I store those bytes ?
-  well I can't use stack cause String can live longer its not tied to any function call
-  I wanna return string, I wanna pass string around and etc
-  so ofcourse, we know the answer heap, I am gonna use that.
-
-  so how does it looks like:
-
-  well consider we used some allocator called `k` and we allocated space of capacity
-
-  let capacity = n, let allocator result = base (which is starting address in heap)
-
-  we have:
-
-  sz_string {
-    data --------| = base
-    capacity     | = n
-    len          | = 0 <= len < capacity
-  }              |
-   --------------|
-   ↓
-   ______________________________________________________
-   |                                                    |
-   |____________________________________________________|
-   ^                                                   ^
-    base                                                capacity
-
-    usable region = [base, capacity)
-
-    now let's say we stored k bytes (represented as ascii)
-
-    where k < cpapacity (this is a core invariant)
-
-    data:     ptr to the first byte
-    capacity: number of bytes I can have without reallocation
-    len:      number of elements
-
-    rem. space = capacity - len
-
-    enitre allocation: [b, b + capacity)
-    entire len:        [b, b + len)
-    remaining storage: [b + len, b + capacity)
-
-    what if we run out of space i.e. len == capacity
-    well then we must reallocate existing bytes into a new storage
-    which is bigger
-
-    let [b, capacity) be the initial capacity
-    let [capacity, n_c) be the new capacity
-
-    then new region = [b', n_c)
-    we have to copy all the bytes from [b, len) there
-
-  Requirements:
-  - Must work with functions that accepts C strings
-
- */
 
 typedef enum {
     SZ_STRING_ERR_OUT_OF_MEMORY,
@@ -217,7 +125,6 @@ static __always_inline usize sz_string_available(const sz_string *self) {
 }
 
 // ===================== element access =============================
-
 static inline char *sz_string_at(const sz_string *self, usize index) {
     if (index > self->len || sz_string_is_empty(self))
         return nullptr;
@@ -232,16 +139,14 @@ static inline char *sz_string_end(sz_string *self) {
     return sz_string_at(self, self->len);
 }
 
-//
-// static inline sz_string_error sz_string_front(const sz_string *s, char *out);
-//
-// static inline sz_string_error sz_string_back(const sz_string *s, char *out);
-//
-// static inline sz_string_error sz_string_set(sz_string *s, usize index, char c);
+static inline bool sz_string_set(sz_string *self, const usize index, const char ch) {
+    if (index > self->len)
+        return false;
+    self->data[index] = ch;
+    return true;
+}
 
 // =========================== Modification APIs ===================
-// push, pop, append, prepend, insert, remove, replace, assign
-
 static __always_inline void sz_string_push(sz_string *self, char ch) {
     if (self->len + 1 >= self->cap)
         return;

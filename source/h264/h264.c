@@ -17,6 +17,7 @@
 #include "sz/arena.h"
 #include "sz/macros.h"
 #include "sz/span.h"
+#include "sz/sz_result.h"
 #include "sz/sz_types.h"
 
 typedef enum {
@@ -36,7 +37,6 @@ static const nal_unit_type_t nal_type_table[32] = {
     [30 ... 31] = NAL_UNDEFINED,
 };
 
-// (todo): learn about this
 typedef enum {
     H264_NAL_UNSPECIFIED = 0,
     H264_NAL_SLICE = 1,
@@ -298,6 +298,7 @@ static inline struct h264_vui h264_vui_parameters(bitreader *br) {
             (void)read_u(br, 16);
             (void)read_u(br, 16);
         }
+#undef Extended_SAR
     }
 
     if (read_u(br, 1))
@@ -793,10 +794,6 @@ sz_no_discard h264_pps_result
 h264_parse_pps(sz_span data, const struct h264_sequence_parameter_set sps_table[32]) {
     h264_pps_result r = {0};
 
-    for (usize i = 0; i < data.len; ++i)
-        printf("0x%X ", data.ptr[i]);
-    printf("\n");
-
     u8 rbsp_data[data.len + 7] = {};
 
     usize rbsp_len = nal_to_rbsp_scalar(rbsp_data, data.ptr, data.len);
@@ -888,6 +885,90 @@ h264_parse_pps(sz_span data, const struct h264_sequence_parameter_set sps_table[
     return r;
 }
 
+sz_no_discard h264_slice_result
+h264_parse_slice(sz_span data, const struct h264_sequence_parameter_set sps_table[32],
+                 const struct h264_picture_parameter_set pps_table[256], const u8 idr_pic_flag) {
+    u8 rbsp_data[data.len] = {};
+    const usize rbsp_len = nal_to_rbsp_scalar(rbsp_data, data.ptr, data.len);
+
+    if (rbsp_len == 0)
+        return sz_err(h264_slice_result, SZ_H264_INTERNAL_ERROR);
+
+    sz_span rbsp = sz_span_make(rbsp_data, rbsp_len);
+
+    bitreader br;
+    br_init(&br, rbsp.ptr, rbsp.len);
+
+#define ue_s() read_ue_s(&br);
+#define se_s() read_se_s(&br);
+#define u_s(n) read_u(&br, n);
+
+    struct h264_slice_header slice_hdr = {};
+    slice_hdr.first_mb_in_slice = ue_s();
+    slice_hdr.slice_type = ue_s();
+    slice_hdr.pic_parameter_set_id = ue_s();
+
+    if (slice_hdr.slice_type > 9)
+        return sz_err(h264_slice_result, SZ_H264_INTERNAL_ERROR);
+
+    const struct h264_picture_parameter_set *pps = &pps_table[slice_hdr.pic_parameter_set_id];
+    if (pps == nullptr)
+        return sz_err(h264_slice_result, SZ_H264_ERR_MISSING_PARAMETER_SET);
+
+    const struct h264_sequence_parameter_set *sps = &sps_table[pps->seq_parameter_set_id];
+    if (sps == nullptr)
+        return sz_err(h264_slice_result, SZ_H264_ERR_MISSING_PARAMETER_SET);
+
+    if (sps->separate_colour_plane_flag == 1)
+        slice_hdr.color_plane_id = u_s(2);
+
+    slice_hdr.frame_num = ue_s();
+
+    if (!sps->frame_mbs_only_flag) {
+        slice_hdr.field_pic_flag = u_s(1);
+        if (slice_hdr.field_pic_flag)
+            slice_hdr.bottom_field_flag = u_s(1);
+    }
+
+    if (idr_pic_flag)
+        slice_hdr.idr_pic_id = ue_s();
+
+    if (sps->pic_order_cnt_type == 0) {
+        slice_hdr.pic_order_cnt_lsb = u_s(sps->log2_max_pic_order_cnt_lsb_minus4 + 4);
+        if (pps->bottom_field_pic_order_in_frame_present_flag && !slice_hdr.field_pic_flag)
+            slice_hdr.delta_pic_order_cnt_bottom = se_s();
+    }
+
+    if (sps->pic_order_cnt_type == 1 && !sps->delta_pic_order_always_zero_flag) {
+        slice_hdr.delta_pic_order_cnt[0] = se_s();
+        if (pps->bottom_field_pic_order_in_frame_present_flag && !slice_hdr.field_pic_flag)
+            slice_hdr.delta_pic_order_cnt[1] = se_s();
+    }
+
+    if (pps->redundant_pic_cnt_present_flag)
+        slice_hdr.redundant_pic_cnt = ue_s();
+
+    const u32 slice_type = slice_hdr.slice_type % 5;
+
+    if (slice_type == H264_SLICE_P || slice_type == H264_SLICE_SP || slice_type == H264_SLICE_B) {
+        slice_hdr.num_ref_idx_active_override_flag = u_s(1);
+        if (slice_hdr.num_ref_idx_active_override_flag) {
+            slice_hdr.num_ref_idx_l0_active_minus1 = ue_s();
+            if (slice_type == H264_SLICE_B)
+                slice_hdr.num_ref_idx_l1_active_minus1 = ue_s();
+        }
+    }
+
+    // if( nal_unit_type = = 20 | | nal_unit_type = = 21 )
+    // ref_pic_list_mvc_modification( ) /* specified in Annex G */
+    // else
+    // ref_pic_list_modification( )
+
+#undef ue_s
+#undef se_s
+#undef u_s
+}
+
 h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_t *frame) {
     // 96 = H264
     if (UNLIKELY((packet->payload_type != RTP_PT_H264)))
@@ -907,6 +988,18 @@ h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_
     switch (nal_type) {
     case NAL_TYPE_SINGLE:
         struct h264_decoder decoder = {0};
+
+        if ((nal & 0x1f) == H264_NAL_SLICE || (nal & 0x1f) == H264_NAL_IDR) {
+            const u8 idr_pic_flag = (nal & 0x1f) == 5;
+
+            h264_slice_result slice = h264_parse_slice(sz_span_subspan(payload, 1, payload.len - 1),
+                                                       decoder.sps,
+                                                       decoder.pps,
+                                                       idr_pic_flag);
+            if (sz_is_err(slice))
+                printf("failed to parse IDR slice error: %s\n", h264_result_str(slice.error));
+        }
+
         if ((nal & 0x1f) == H264_NAL_SPS) {
             h264_sps_result sps = h264_parse_sps(sz_span_subspan(payload, 1, payload.len - 1));
             if (sps.result != SZ_H264_OK) {
@@ -932,15 +1025,6 @@ h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_
         }
 
         handle_nal_single(payload, frame);
-        if (packet->marker) {
-            // printf("END_SEQ=%u, TYPE=%u, M=%d TS=%u offset=%zu\n",
-            //        packet->sequence_number,
-            //        nal_type,
-            //        packet->marker,
-            //        packet->timestamp,
-            //        sz_arena_pos(&frame->arena));
-            break;
-        };
         break;
 
     // Aggregation Packets

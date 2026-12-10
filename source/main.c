@@ -152,16 +152,6 @@ int main(int argc, char **argv) {
     struct rte_mbuf *rx_pkts[nb_pkts];
     bool b_is_initialized = false;
 
-    sz_string name = sz_unwrap(sz_string_with_capacity(16));
-    sz_string_push(&name, 0x48);
-    sz_string_push(&name, 'e');
-    sz_string_push(&name, 'y');
-
-    printf("%s\n", sz_string_begin(&name));
-
-    sz_string_c_str(&name);
-    printf("%s\n", name.data);
-
     while (1) {
         u16 nb = rte_eth_rx_burst(config.port_id, 0, rx_pkts, nb_pkts);
         for (u16 i = 0; i < nb; ++i) {

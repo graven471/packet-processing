@@ -4,6 +4,8 @@
 
 #include "rtp/parser.h"
 #include "sz/arena.h"
+#include "sz/span.h"
+#include "sz/sz_result.h"
 #include "sz/sz_types.h"
 
 #define RTP_PT_H264 96
@@ -105,6 +107,46 @@ struct h264_picture_parameter_set {
     bool use_default_scaling_matrix_8x8_flag[6];
 };
 
+typedef struct h264_slice_header {
+    u32 first_mb_in_slice;                /* ue(v) */
+    u32 slice_type;                       /* ue(v) */
+    u32 pic_parameter_set_id;             /* ue(v) */
+    u16 color_plane_id;                   /* u(2) */
+    u32 frame_num;                        /* u(v) */
+    u8 field_pic_flag;                    /* u(1) */
+    u8 bottom_field_flag;                 /* u(1) */
+    u32 idr_pic_id;                       /* ue(v) */
+    u32 pic_order_cnt_lsb;                /* u(v) */
+    i32 delta_pic_order_cnt_bottom;       /* se(v) */
+    i32 delta_pic_order_cnt[2];           /* se(v) */
+    u32 redundant_pic_cnt;                /* ue(v) */
+    u8 direct_spatial_mv_pred_flag;       /* u(1) */
+    u8 num_ref_idx_active_override_flag;  /* u(1) */
+    u32 num_ref_idx_l0_active_minus1;     /* ue(v) */
+    u32 num_ref_idx_l1_active_minus1;     /* ue(v) */
+    u32 cabac_init_idc;                   /* ue(v) */
+    i32 slice_qp_delta;                   /* se(v) */
+    u8 sp_for_switch_flag;                /* u(1) */
+    i32 slice_qs_delta;                   /* se(v) */
+    u32 disable_deblocking_filter_idc;    /* ue(v) */
+    i32 slice_alpha_c0_offset_div2;       /* se(v) */
+    i32 slice_beta_offset_div2;           /* se(v) */
+    u32 slice_group_change_cycle;         /* u(v) */
+    u8 ref_pic_list_modification_flag_l0; /* u(1) */
+    u32 modification_of_pic_nums_idc;     /* ue(v) */
+    u32 abs_diff_pic_num_minus1;          /* ue(v) */
+    u32 long_term_pic_num;                /* ue(v) */
+    u8 ref_pic_list_modification_flag_l1; /* u(1) */
+} h264_slice_header;
+
+enum h264_slice_type {
+    H264_SLICE_P = 0,
+    H264_SLICE_B = 1,
+    H264_SLICE_I = 2,
+    H264_SLICE_SP = 3,
+    H264_SLICE_SI = 4,
+};
+
 struct h264_decoder {
     struct h264_sequence_parameter_set sps[32];
     struct h264_picture_parameter_set pps[256];
@@ -161,6 +203,7 @@ static inline const char *h264_result_str(h264_result r) {
     return "SZ_H264_UNKNOWN";
 }
 
+// (todo): use sz_result instead
 #define H264_DEFINE_RESULT(name, T)                                                                \
     typedef struct {                                                                               \
         T data;                                                                                    \
@@ -173,6 +216,11 @@ H264_DEFINE_RESULT(h264_pps_result, struct h264_picture_parameter_set);
 sz_no_discard h264_sps_result h264_parse_sps(sz_span data);
 sz_no_discard h264_pps_result
 h264_parse_pps(sz_span data, const struct h264_sequence_parameter_set sps_table[32]);
+
+sz_define_result(h264_slice_result, h264_slice_header, h264_result);
+sz_no_discard h264_slice_result
+h264_parse_slice(sz_span data, const struct h264_sequence_parameter_set sps_table[32],
+                 const struct h264_picture_parameter_set pps_table[256], const u8 idr_pic_flag);
 
 h264_result h264_prepare_for_frame(size_t payload_capacity, h264_frame_t *frame);
 h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_t *frame);
