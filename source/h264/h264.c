@@ -20,15 +20,15 @@
 #include "sz/sz_result.h"
 #include "sz/sz_types.h"
 
-typedef enum {
+typedef enum : u8 {
     NAL_TYPE_UNKNOWN = 0,
     NAL_TYPE_SINGLE,
     NAL_TYPE_STAP_A,
     NAL_TYPE_FU_A,
     NAL_UNDEFINED
-} nal_unit_type_t;
+} nal_packet_type_t;
 
-static const nal_unit_type_t nal_type_table[32] = {
+static const nal_packet_type_t nal_type_table[32] = {
     [1 ... 23] = NAL_TYPE_SINGLE,
     [24] = NAL_TYPE_STAP_A,
     [25 ... 27] = NAL_TYPE_UNKNOWN, // we don't support these
@@ -47,8 +47,8 @@ typedef enum {
     H264_NAL_AUD = 9,
 } h264_nal_content_type_t;
 
-[[clang::internal_linkage, clang::always_inline]] static inline nal_unit_type_t
-get_nal_type(u8 nal) {
+[[clang::internal_linkage, clang::always_inline]] static inline nal_packet_type_t
+get_nal_packet_type(u8 nal) {
     return nal_type_table[nal & 0x1F];
 }
 
@@ -373,6 +373,12 @@ sz_no_discard h264_sps_result h264_parse_sps(sz_span data) {
 
     r.data.seq_parameter_set_id = ue_s();
 
+    if (r.data.seq_parameter_set_id > 31) {
+        r.data = (struct h264_sequence_parameter_set){};
+        r.result = SZ_H264_INVALID_SYNTAX;
+        return r;
+    }
+
     switch (r.data.profile_idc) {
     // (todo): use lookup table for clarity
     case 100:
@@ -430,6 +436,7 @@ sz_no_discard h264_sps_result h264_parse_sps(sz_span data) {
     }
 
     if (r.data.num_ref_frames_in_pic_order_cnt_cycle > 255) {
+        r.data = (struct h264_sequence_parameter_set){};
         r.result = SZ_H264_ERR_BAD_REF_FRAMES;
         return r;
     }
@@ -464,6 +471,7 @@ sz_no_discard h264_sps_result h264_parse_sps(sz_span data) {
     }
 
     if (bit_reader.err) {
+        r.data = (struct h264_sequence_parameter_set){};
         r.result = SZ_H264_ERR_TRUNCATED;
         return r;
     }
@@ -625,6 +633,119 @@ static inline void h264_pps_dump(const struct h264_picture_parameter_set *pps) {
     }
 
     printf("==============================\n");
+}
+
+static inline void h264_slice_header_dump(const struct h264_slice_header *slice_hdr) {
+    printf("\n========== H264 Slice Header ==========\n");
+
+#define DUMP_U(field) printf("  %-40s : %u\n", #field, (unsigned)slice_hdr->field)
+#define DUMP_I(field) printf("  %-40s : %d\n", #field, (int)slice_hdr->field)
+
+    DUMP_U(first_mb_in_slice);
+    DUMP_U(slice_type);
+    DUMP_U(pic_parameter_set_id);
+    DUMP_U(color_plane_id);
+    DUMP_U(frame_num);
+    DUMP_U(field_pic_flag);
+    DUMP_U(bottom_field_flag);
+    DUMP_U(idr_pic_id);
+    DUMP_U(pic_order_cnt_lsb);
+    DUMP_I(delta_pic_order_cnt_bottom);
+
+    printf("  %-40s : [%d, %d]\n",
+           "delta_pic_order_cnt",
+           slice_hdr->delta_pic_order_cnt[0],
+           slice_hdr->delta_pic_order_cnt[1]);
+
+    DUMP_U(redundant_pic_cnt);
+    DUMP_U(direct_spatial_mv_pred_flag);
+    DUMP_U(num_ref_idx_active_override_flag);
+    DUMP_U(num_ref_idx_l0_active_minus1);
+    DUMP_U(num_ref_idx_l1_active_minus1);
+    DUMP_U(cabac_init_idc);
+    DUMP_I(slice_qp_delta);
+    DUMP_U(sp_for_switch_flag);
+    DUMP_I(slice_qs_delta);
+    DUMP_U(disable_deblocking_filter_idc);
+    DUMP_I(slice_alpha_c0_offset_div2);
+    DUMP_I(slice_beta_offset_div2);
+    DUMP_U(slice_group_change_cycle);
+    DUMP_U(ref_pic_list_modification_flag_l0);
+    DUMP_U(ref_pic_list_modification_flag_l1);
+    DUMP_U(modification_of_pic_nums_idc);
+
+#undef DUMP_U
+#undef DUMP_I
+
+    /* Prediction weight table */
+    const struct h264_pred_weight_table *const wt = &slice_hdr->pred_weight_table;
+
+    printf("\n---------- Prediction Weight Table ----------\n");
+
+    printf("  %-40s : %u\n", "luma_log2_weight_denom", wt->luma_log2_weight_denom);
+
+    printf("  %-40s : %u\n", "chroma_log2_weight_denom", wt->chroma_log2_weight_denom);
+
+#define DUMP_WEIGHT_LIST(list)                                                                     \
+    do {                                                                                           \
+        printf("\n  Reference picture list " #list "\n");                                          \
+        for (u32 i = 0; i <= slice_hdr->num_ref_idx_##list##_active_minus1; ++i) {                 \
+            printf("    Reference [%u]\n", i);                                                     \
+            printf("      luma_weight_flag   : %u\n", wt->luma_weight_##list##_flag[i]);           \
+            printf("      luma_weight        : %d\n", wt->luma_weight_##list[i]);                  \
+            printf("      luma_offset        : %d\n", wt->luma_offset_##list[i]);                  \
+            printf("      chroma_weight_flag : %u\n", wt->chroma_weight_##list##_flag[i]);         \
+            printf("      chroma_weight      : [%d, %d]\n",                                        \
+                   wt->chroma_weight_##list[i][0],                                                 \
+                   wt->chroma_weight_##list[i][1]);                                                \
+            printf("      chroma_offset      : [%d, %d]\n",                                        \
+                   wt->chroma_offset_##list[i][0],                                                 \
+                   wt->chroma_offset_##list[i][1]);                                                \
+        }                                                                                          \
+    } while (0)
+
+    const u32 slice_type = slice_hdr->slice_type % 5;
+
+    if (slice_type == 0 || slice_type == 1 || slice_type == 3)
+        DUMP_WEIGHT_LIST(l0);
+
+    if (slice_type == 1)
+        DUMP_WEIGHT_LIST(l1);
+
+#undef DUMP_WEIGHT_LIST
+
+    /* Decoded reference picture marking */
+    const struct h264_dec_ref_pic_marking *const marking = &slice_hdr->dec_ref_pic_marking;
+
+    printf("\n---------- Decoded Reference Picture Marking ----------\n");
+
+    printf("  %-40s : %u\n", "mmco_count", marking->mmco_count);
+
+    for (u32 i = 0; i < marking->mmco_count; ++i) {
+        const h264_mmco *const mmco = &marking->mmco[i];
+        const u32 op = mmco->memory_management_control_operation;
+
+        printf("\n  MMCO [%u]\n", i);
+        printf("    %-38s : %u\n", "memory_management_control_operation", op);
+
+        if (op == 1 || op == 3)
+            printf("    %-38s : %u\n",
+                   "difference_of_pic_nums_minus1",
+                   mmco->difference_of_pic_nums_minus1);
+
+        if (op == 2)
+            printf("    %-38s : %u\n", "long_term_pic_num", mmco->long_term_pic_num);
+
+        if (op == 3 || op == 6)
+            printf("    %-38s : %u\n", "long_term_frame_idx", mmco->long_term_frame_idx);
+
+        if (op == 4)
+            printf("    %-38s : %u\n",
+                   "max_long_term_frame_idx_plus1",
+                   mmco->max_long_term_frame_idx_plus1);
+    }
+
+    printf("\n===============================================\n");
 }
 
 // returns zero when failed otherwise returns number of bytes copied into dst
@@ -813,6 +934,13 @@ h264_parse_pps(sz_span data, const struct h264_sequence_parameter_set sps_table[
 
     r.data.pic_parameter_set_id = ue_s();
     r.data.seq_parameter_set_id = ue_s();
+
+    if (r.data.pic_parameter_set_id > 256 || r.data.seq_parameter_set_id > 32) {
+        r.result = SZ_H264_INVALID_SYNTAX;
+        r.data = (struct h264_picture_parameter_set){0};
+        return r;
+    }
+
     r.data.entropy_coding_mode_flag = u_s(1);
     r.data.bottom_field_pic_order_in_frame_present_flag = u_s(1);
     r.data.num_slice_groups_minus1 = ue_s();
@@ -885,9 +1013,222 @@ h264_parse_pps(sz_span data, const struct h264_sequence_parameter_set sps_table[
     return r;
 }
 
+static inline h264_result ref_pic_list_mvc_modification(bitreader *br,
+                                                        struct h264_slice_header *slice_hdr) {
+#define ue_s() read_ue_s(br)
+#define u_s(n) read_u(br, n)
+
+    if (slice_hdr->slice_type % 5 != 2 && slice_hdr->slice_type % 5 != 4) {
+        slice_hdr->ref_pic_list_modification_flag_l0 = u_s(1);
+        if (slice_hdr->ref_pic_list_modification_flag_l0) {
+            while ((slice_hdr->modification_of_pic_nums_idc = ue_s()) != 3) {
+                /* just advancing the cursor I do not need this for vulkan video
+                   (notes): refer to ref_pic_list_mvc_modification in Annex G when I need this
+                 */
+                switch (slice_hdr->modification_of_pic_nums_idc) {
+                case 0:
+                case 1:
+                case 2:
+                case 4:
+                case 5:
+                    /* (todo): store abs_diff_view_idx_minus1 if we support MVC in future */
+                    (void)ue_s();
+                    break;
+
+                default:
+                    return SZ_H264_INVALID_SYNTAX;
+                }
+            } /* <- while loop */
+        } /* <- if (ref_pic_list_modification_flag_l0) */
+    } /* <- if slice_type... */
+
+    if (slice_hdr->slice_type % 5 == 1) {
+        slice_hdr->ref_pic_list_modification_flag_l1 = u_s(1);
+
+        if (slice_hdr->ref_pic_list_modification_flag_l1) {
+            while ((slice_hdr->modification_of_pic_nums_idc = ue_s()) != 3) {
+                switch (slice_hdr->modification_of_pic_nums_idc) {
+                case 0:
+                case 1:
+                case 2:
+                case 4:
+                case 5:
+                    (void)ue_s();
+                    break;
+
+                default:
+                    return SZ_H264_INVALID_SYNTAX;
+                }
+            }
+        }
+    }
+
+#undef ue_s
+#undef u_s
+
+    return SZ_H264_OK;
+}
+
+static inline h264_result ref_pic_list_modification(bitreader *br,
+                                                    struct h264_slice_header *slice_hdr) {
+#define ue_s() read_ue_s(br)
+#define u_s(n) read_u(br, n)
+
+    if (slice_hdr->slice_type % 5 != 2 && slice_hdr->slice_type % 5 != 4) {
+        slice_hdr->ref_pic_list_modification_flag_l0 = u_s(1);
+        if (slice_hdr->ref_pic_list_modification_flag_l0) {
+            while ((slice_hdr->modification_of_pic_nums_idc = ue_s()) != 3) {
+                /* just advancing the cursor I do not need this for vulkan video
+                   (notes): refer to ref_pic_list_mvc_modification in Annex G when I need this
+                 */
+                switch (slice_hdr->modification_of_pic_nums_idc) {
+                case 0:
+                case 1:
+                case 2:
+                    /* (todo): store abs_diff_view_idx_minus1 if we support MVC in future */
+                    (void)ue_s();
+                    break;
+
+                default:
+                    return SZ_H264_INVALID_SYNTAX;
+                }
+            } /* <- while loop */
+        } /* <- if (ref_pic_list_modification_flag_l0) */
+    } /* <- if slice_type... */
+
+    if (slice_hdr->slice_type % 5 == 1) {
+        slice_hdr->ref_pic_list_modification_flag_l1 = u_s(1);
+
+        if (slice_hdr->ref_pic_list_modification_flag_l1) {
+            while ((slice_hdr->modification_of_pic_nums_idc = ue_s()) != 3) {
+                switch (slice_hdr->modification_of_pic_nums_idc) {
+                case 0:
+                case 1:
+                case 2:
+                    (void)ue_s();
+                    break;
+
+                default:
+                    return SZ_H264_INVALID_SYNTAX;
+                }
+            }
+        }
+    }
+
+#undef ue_s
+#undef u_s
+
+    return SZ_H264_OK;
+}
+
+static inline void pred_weight_table(bitreader *br, const struct h264_sequence_parameter_set *sps,
+                                     struct h264_slice_header *slice_hdr) {
+#define ue_s() read_ue_s(br)
+#define se_s() read_se_s(br)
+#define u_s(n) read_u(br, n)
+
+    struct h264_pred_weight_table *const weight_table = &slice_hdr->pred_weight_table;
+    weight_table->luma_log2_weight_denom = ue_s();
+
+    const u8 chroma_array_type = sps->separate_colour_plane_flag ? 0 : sps->chroma_format_idc;
+
+    if (chroma_array_type != 0)
+        weight_table->chroma_log2_weight_denom = ue_s();
+
+    for (u32 i = 0; i <= slice_hdr->num_ref_idx_l0_active_minus1; ++i) {
+        weight_table->luma_weight_l0_flag[i] = u_s(1);
+        if (weight_table->luma_weight_l0_flag[i]) {
+            weight_table->luma_weight_l0[i] = se_s();
+            weight_table->luma_offset_l0[i] = se_s();
+        }
+
+        if (chroma_array_type != 0) {
+            weight_table->chroma_weight_l0_flag[i] = u_s(1);
+            if (weight_table->chroma_weight_l0_flag[i])
+                for (u8 j = 0; j < 2; ++j) {
+                    weight_table->chroma_weight_l0[i][j] = se_s();
+                    weight_table->chroma_offset_l0[i][j] = se_s();
+                }
+        }
+    }
+
+    if (slice_hdr->slice_type % 5 == 1) {
+        for (u32 i = 0; i <= slice_hdr->num_ref_idx_l1_active_minus1; ++i) {
+            weight_table->luma_weight_l1_flag[i] = u_s(1);
+            if (weight_table->luma_weight_l1_flag[i]) {
+                weight_table->luma_weight_l1[i] = se_s();
+                weight_table->luma_offset_l1[i] = se_s();
+            }
+            if (chroma_array_type != 0) {
+                weight_table->chroma_weight_l1_flag[i] = u_s(1);
+                if (weight_table->chroma_weight_l1_flag[i])
+                    for (u8 j = 0; j < 2; ++j) {
+                        weight_table->chroma_weight_l1[i][j] = se_s();
+                        weight_table->chroma_offset_l1[i][j] = se_s();
+                    }
+            }
+        }
+    }
+
+#undef ue_s
+#undef se_s
+#undef u_s
+}
+
+static inline h264_result dec_ref_pic_marking(bitreader *br, const u8 idr_pic_flag,
+                                              struct h264_slice_header *slice_hdr) {
+#define ue_s() read_ue_s(br)
+#define u_s(n) read_u(br, n)
+
+    struct h264_dec_ref_pic_marking *const pic_marking = &slice_hdr->dec_ref_pic_marking;
+
+    if (idr_pic_flag) {
+        pic_marking->no_output_of_prior_pics_flag = u_s(1);
+        pic_marking->long_term_reference_flag = u_s(1);
+    } else {
+        pic_marking->adaptive_ref_pic_marking_mode_flag = u_s(1);
+
+        if (pic_marking->adaptive_ref_pic_marking_mode_flag) {
+            pic_marking->mmco_count = 0;
+            u32 op;
+
+            while ((op = ue_s()) != 0) {
+                if (pic_marking->mmco_count >= H264_MAX_MMCO_COUNT)
+                    return SZ_H264_ERR_OUT_OF_RANGE;
+
+                h264_mmco *const mmco = &pic_marking->mmco[pic_marking->mmco_count];
+
+                mmco->memory_management_control_operation = op;
+
+                if (mmco->memory_management_control_operation == 1
+                    || mmco->memory_management_control_operation == 3)
+                    mmco->difference_of_pic_nums_minus1 = ue_s();
+
+                if (mmco->memory_management_control_operation == 2)
+                    mmco->long_term_pic_num = ue_s();
+
+                if (mmco->memory_management_control_operation == 3
+                    || mmco->memory_management_control_operation == 6)
+                    mmco->long_term_frame_idx = ue_s();
+
+                if (mmco->memory_management_control_operation == 4)
+                    mmco->max_long_term_frame_idx_plus1 = ue_s();
+
+                ++pic_marking->mmco_count;
+            }
+        }
+    }
+
+#undef ue_s
+#undef u_s
+
+    return SZ_H264_OK;
+}
+
 sz_no_discard h264_slice_result
 h264_parse_slice(sz_span data, const struct h264_sequence_parameter_set sps_table[32],
-                 const struct h264_picture_parameter_set pps_table[256], const u8 idr_pic_flag) {
+                 const struct h264_picture_parameter_set pps_table[256], const u8 nal_unit_type,
+                 const u8 nal_ref_idc) {
     u8 rbsp_data[data.len] = {};
     const usize rbsp_len = nal_to_rbsp_scalar(rbsp_data, data.ptr, data.len);
 
@@ -899,9 +1240,11 @@ h264_parse_slice(sz_span data, const struct h264_sequence_parameter_set sps_tabl
     bitreader br;
     br_init(&br, rbsp.ptr, rbsp.len);
 
-#define ue_s() read_ue_s(&br);
-#define se_s() read_se_s(&br);
-#define u_s(n) read_u(&br, n);
+#define ue_s() read_ue_s(&br)
+#define se_s() read_se_s(&br)
+#define u_s(n) read_u(&br, n)
+
+    const u8 idr_pic_flag = nal_unit_type == 5;
 
     struct h264_slice_header slice_hdr = {};
     slice_hdr.first_mb_in_slice = ue_s();
@@ -912,17 +1255,12 @@ h264_parse_slice(sz_span data, const struct h264_sequence_parameter_set sps_tabl
         return sz_err(h264_slice_result, SZ_H264_INTERNAL_ERROR);
 
     const struct h264_picture_parameter_set *pps = &pps_table[slice_hdr.pic_parameter_set_id];
-    if (pps == nullptr)
-        return sz_err(h264_slice_result, SZ_H264_ERR_MISSING_PARAMETER_SET);
-
     const struct h264_sequence_parameter_set *sps = &sps_table[pps->seq_parameter_set_id];
-    if (sps == nullptr)
-        return sz_err(h264_slice_result, SZ_H264_ERR_MISSING_PARAMETER_SET);
 
     if (sps->separate_colour_plane_flag == 1)
         slice_hdr.color_plane_id = u_s(2);
 
-    slice_hdr.frame_num = ue_s();
+    slice_hdr.frame_num = u_s(sps->log2_max_frame_num_minus4 + 4);
 
     if (!sps->frame_mbs_only_flag) {
         slice_hdr.field_pic_flag = u_s(1);
@@ -949,24 +1287,80 @@ h264_parse_slice(sz_span data, const struct h264_sequence_parameter_set sps_tabl
         slice_hdr.redundant_pic_cnt = ue_s();
 
     const u32 slice_type = slice_hdr.slice_type % 5;
+    if (slice_type == H264_SLICE_B)
+        slice_hdr.direct_spatial_mv_pred_flag = u_s(1);
 
     if (slice_type == H264_SLICE_P || slice_type == H264_SLICE_SP || slice_type == H264_SLICE_B) {
+        slice_hdr.num_ref_idx_l0_active_minus1 = pps->num_ref_idx_l0_default_active_minus1;
+
+        if (slice_type == H264_SLICE_B)
+            slice_hdr.num_ref_idx_l1_active_minus1 = pps->num_ref_idx_l1_default_active_minus1;
+
         slice_hdr.num_ref_idx_active_override_flag = u_s(1);
+
         if (slice_hdr.num_ref_idx_active_override_flag) {
             slice_hdr.num_ref_idx_l0_active_minus1 = ue_s();
+
             if (slice_type == H264_SLICE_B)
                 slice_hdr.num_ref_idx_l1_active_minus1 = ue_s();
         }
     }
 
-    // if( nal_unit_type = = 20 | | nal_unit_type = = 21 )
-    // ref_pic_list_mvc_modification( ) /* specified in Annex G */
-    // else
-    // ref_pic_list_modification( )
+    if (slice_hdr.num_ref_idx_l0_active_minus1 > 31 || slice_hdr.num_ref_idx_l1_active_minus1 > 31)
+        return sz_err(h264_slice_result, SZ_H264_INVALID_SYNTAX);
+
+    if (nal_unit_type == 20 || nal_unit_type == 21) {
+        if (ref_pic_list_mvc_modification(&br, &slice_hdr) != SZ_H264_OK)
+            return sz_err(h264_slice_result, SZ_H264_INVALID_SYNTAX);
+    } else {
+        if (ref_pic_list_modification(&br, &slice_hdr) != SZ_H264_OK)
+            return sz_err(h264_slice_result, SZ_H264_INVALID_SYNTAX);
+    }
+
+    if ((pps->weighted_pred_flag && (slice_type == H264_SLICE_P || slice_type == H264_SLICE_SP))
+        || (pps->weighted_bipred_idc == 1 && slice_type == H264_SLICE_B))
+        pred_weight_table(&br, sps, &slice_hdr);
+
+    if (nal_ref_idc != 0) {
+        h264_result result = dec_ref_pic_marking(&br, idr_pic_flag, &slice_hdr);
+        if (result != SZ_H264_OK)
+            return sz_err(h264_slice_result, result);
+    }
+
+    if (pps->entropy_coding_mode_flag && slice_type != H264_SLICE_I && slice_type != H264_SLICE_SI)
+        slice_hdr.cabac_init_idc = ue_s();
+
+    slice_hdr.slice_qp_delta = se_s();
+
+    if (slice_type == H264_SLICE_SP || slice_type == H264_SLICE_SI) {
+        if (slice_type == H264_SLICE_SP)
+            slice_hdr.sp_for_switch_flag = u_s(1);
+        slice_hdr.slice_qs_delta = se_s();
+    }
+
+    if (pps->deblocking_filter_control_present_flag) {
+        slice_hdr.disable_deblocking_filter_idc = ue_s();
+        if (slice_hdr.disable_deblocking_filter_idc != 1) {
+            slice_hdr.slice_alpha_c0_offset_div2 = se_s();
+            slice_hdr.slice_beta_offset_div2 = se_s();
+        }
+    }
+
+    /* slice_group_change_cycle omitted:
+     * FMO is rejected during PPS parsing.
+     * if( num_slice_groups_minus1 > 0 &&
+     *  slice_group_map_type >= 3 && slice_group_map_type <= 5)
+     *  is unreachable since I  have r.data.num_slice_groups_minus1 != 0 check in pps parsing
+     */
+
+    if (br.err)
+        return sz_err(h264_slice_result, SZ_H264_ERR_OUT_OF_RANGE);
 
 #undef ue_s
 #undef se_s
 #undef u_s
+
+    return sz_ok(h264_slice_result, slice_hdr);
 }
 
 h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_t *frame) {
@@ -982,25 +1376,15 @@ h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_
         return SZ_H264_INTERNAL_ERROR;
 
     // reference important idicator
-    const u8 nri = (nal >> 5) & 0x3;
-    const nal_unit_type_t nal_type = get_nal_type(nal);
+    const u8 nal_ref_idc = (nal >> 5) & 0x03;
+    const nal_packet_type_t nal_pkt_type = get_nal_packet_type(nal);
+    const u8 nal_unit_type = nal & 0x1F;
 
-    switch (nal_type) {
+    switch (nal_pkt_type) {
     case NAL_TYPE_SINGLE:
         struct h264_decoder decoder = {0};
 
-        if ((nal & 0x1f) == H264_NAL_SLICE || (nal & 0x1f) == H264_NAL_IDR) {
-            const u8 idr_pic_flag = (nal & 0x1f) == 5;
-
-            h264_slice_result slice = h264_parse_slice(sz_span_subspan(payload, 1, payload.len - 1),
-                                                       decoder.sps,
-                                                       decoder.pps,
-                                                       idr_pic_flag);
-            if (sz_is_err(slice))
-                printf("failed to parse IDR slice error: %s\n", h264_result_str(slice.error));
-        }
-
-        if ((nal & 0x1f) == H264_NAL_SPS) {
+        if (nal_unit_type == H264_NAL_SPS) {
             h264_sps_result sps = h264_parse_sps(sz_span_subspan(payload, 1, payload.len - 1));
             if (sps.result != SZ_H264_OK) {
                 printf("failed to parse sps error = %s\n", h264_result_str(sps.result));
@@ -1008,9 +1392,9 @@ h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_
             }
             decoder.sps[sps.data.seq_parameter_set_id] = sps.data;
             h264_sps_dump(&sps.data);
-        };
+        }
 
-        if ((nal & 0x1f) == H264_NAL_PPS) {
+        if (nal_unit_type == H264_NAL_PPS) {
             sz_span pps_payload = sz_span_subspan(payload, 1, payload.len - 1);
             if (sz_span_is_null(pps_payload))
                 return SZ_H264_MEMORY_ERROR;
@@ -1022,6 +1406,20 @@ h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_
             }
             h264_pps_dump(&pps.data);
             decoder.pps[pps.data.pic_parameter_set_id] = pps.data;
+        }
+
+        if (nal_unit_type == H264_NAL_SLICE || nal_unit_type == H264_NAL_IDR) {
+            h264_slice_result slice = h264_parse_slice(sz_span_subspan(payload, 1, payload.len - 1),
+                                                       decoder.sps,
+                                                       decoder.pps,
+                                                       nal_unit_type,
+                                                       nal_ref_idc);
+            if (sz_is_err(slice)) {
+                printf("failed to parse IDR slice error: %s\n", h264_result_str(slice.error));
+                return slice.error;
+            }
+
+            h264_slice_header_dump(&slice.data);
         }
 
         handle_nal_single(payload, frame);

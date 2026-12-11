@@ -107,6 +107,55 @@ struct h264_picture_parameter_set {
     bool use_default_scaling_matrix_8x8_flag[6];
 };
 
+typedef struct h264_pred_weight_table {
+    u32 luma_log2_weight_denom;   /* ue(v) */
+    u32 chroma_log2_weight_denom; /* ue(v) */
+
+    /* Reference picture list 0 */
+    u8 luma_weight_l0_flag[32];   /* u(1) */
+    i32 luma_weight_l0[32];       /* se(v) */
+    i32 luma_offset_l0[32];       /* se(v) */
+    u8 chroma_weight_l0_flag[32]; /* u(1) */
+    i32 chroma_weight_l0[32][2];  /* se(v) */
+    i32 chroma_offset_l0[32][2];  /* se(v) */
+
+    /* Reference picture list 1 */
+    u8 luma_weight_l1_flag[32];   /* u(1) */
+    i32 luma_weight_l1[32];       /* se(v) */
+    i32 luma_offset_l1[32];       /* se(v) */
+    u8 chroma_weight_l1_flag[32]; /* u(1) */
+    i32 chroma_weight_l1[32][2];  /* se(v) */
+    i32 chroma_offset_l1[32][2];  /* se(v) */
+} h264_pred_weight_table;
+
+static_assert(sizeof(h264_pred_weight_table) == 1672);
+static_assert(alignof(h264_pred_weight_table) == 4);
+
+#define H264_MAX_MMCO_COUNT 66
+
+typedef struct h264_mmco {
+    u8 adaptive_ref_pic_marking_mode_flag;   /* u(1) */
+    u32 memory_management_control_operation; /* ue(v) */
+    u32 difference_of_pic_nums_minus1;       /* ue(v) */
+    u32 long_term_pic_num;                   /* ue(v) */
+    u32 long_term_frame_idx;                 /* ue(v) */
+    u32 max_long_term_frame_idx_plus1;       /* ue(v) */
+} h264_mmco;
+
+typedef struct h264_dec_ref_pic_marking {
+    union {
+        /* IDR picture */
+        struct {
+            u8 no_output_of_prior_pics_flag; /* u(1) */
+            u8 long_term_reference_flag;     /* u(1) */
+        };
+        /* Non-IDR picture */
+        u8 adaptive_ref_pic_marking_mode_flag; /* u(1) */
+    };
+    u8 mmco_count;
+    struct h264_mmco mmco[H264_MAX_MMCO_COUNT];
+} h264_dec_ref_pic_marking;
+
 typedef struct h264_slice_header {
     u32 first_mb_in_slice;                /* ue(v) */
     u32 slice_type;                       /* ue(v) */
@@ -134,9 +183,9 @@ typedef struct h264_slice_header {
     u32 slice_group_change_cycle;         /* u(v) */
     u8 ref_pic_list_modification_flag_l0; /* u(1) */
     u32 modification_of_pic_nums_idc;     /* ue(v) */
-    u32 abs_diff_pic_num_minus1;          /* ue(v) */
-    u32 long_term_pic_num;                /* ue(v) */
     u8 ref_pic_list_modification_flag_l1; /* u(1) */
+    struct h264_pred_weight_table pred_weight_table;
+    struct h264_dec_ref_pic_marking dec_ref_pic_marking;
 } h264_slice_header;
 
 enum h264_slice_type {
@@ -160,6 +209,8 @@ typedef enum {
     SZ_H264_NOT_IMPLEMENTED,
     SZ_H264_INTERNAL_ERROR,
     SZ_H264_MEMORY_ERROR,
+
+    SZ_H264_INVALID_SYNTAX,
 
     SZ_H264_ERR_TRUNCATED,           // bitreader ran off the end
     SZ_H264_ERR_BAD_NAL,             // forbidden_zero_bit set, or wrong nal_unit_type
@@ -186,6 +237,7 @@ static inline const char *h264_result_str(h264_result r) {
         C(SZ_H264_NOT_IMPLEMENTED)
         C(SZ_H264_INTERNAL_ERROR)
         C(SZ_H264_MEMORY_ERROR)
+        C(SZ_H264_INVALID_SYNTAX)
         C(SZ_H264_ERR_TRUNCATED)
         C(SZ_H264_ERR_BAD_NAL)
         C(SZ_H264_UNSUPPORTED_FMO)
@@ -220,7 +272,8 @@ h264_parse_pps(sz_span data, const struct h264_sequence_parameter_set sps_table[
 sz_define_result(h264_slice_result, h264_slice_header, h264_result);
 sz_no_discard h264_slice_result
 h264_parse_slice(sz_span data, const struct h264_sequence_parameter_set sps_table[32],
-                 const struct h264_picture_parameter_set pps_table[256], const u8 idr_pic_flag);
+                 const struct h264_picture_parameter_set pps_table[256], const u8 nal_unit_type,
+                 const u8 nal_ref_idc);
 
 h264_result h264_prepare_for_frame(size_t payload_capacity, h264_frame_t *frame);
 h264_result h264_get_frame(const struct rtp_packet *_Nonnull packet, h264_frame_t *frame);
