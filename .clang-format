@@ -1,100 +1,93 @@
-# .clang-format
+# clang-format 23.x
 ---
-Language: C
-
-# Base style
 BasedOnStyle: LLVM
-UseTab: Never
-IndentWidth: 4
-TabWidth: 4
-ContinuationIndentWidth: 4
 
-# Line width
-ColumnLimit: 100
+# Indentation and alignment
+AccessModifierOffset: -2
+AlignAfterOpenBracket: DontAlign
+AlignConsecutiveAssignments: Consecutive
+AlignConsecutiveDeclarations: Consecutive
+AlignOperands: Align
+AlignTrailingComments:
+  Kind: Always
+  OverEmptyLines: 0
 
-# Braces
-BreakBeforeBraces: Attach
+# Function and parameter formatting
+AllowAllParametersOfDeclarationOnNextLine: false
 AllowShortBlocksOnASingleLine: Never
 AllowShortCaseLabelsOnASingleLine: false
-AllowShortFunctionsOnASingleLine: Empty
+AllowShortFunctionsOnASingleLine: Inline
 AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
-BraceWrapping:
-  AfterCaseLabel: false
-  AfterClass: false
-  AfterControlStatement: Never
-  AfterEnum: false
-  AfterFunction: false
-  AfterNamespace: false
-  AfterStruct: false
-  AfterUnion: false
-  BeforeCatch: false
-  BeforeElse: false
-  IndentBraces: false
+PackArguments:
+  BinPack: BinPack
+PackParameters:
+  BinPack: OnePerLine
 
-# Pointer alignment: type *
-DerivePointerAlignment: false
-PointerAlignment: Right
-ReferenceAlignment: Right
+# Line breaking and wrapping
+BreakAfterReturnType: Automatic
+AlwaysBreakBeforeMultilineStrings: true
+BreakTemplateDeclarations: "Yes"
+BreakBeforeBinaryOperators: NonAssignment
+BreakBeforeBraces: Custom
+BreakBeforeTernaryOperators: false
+BreakConstructorInitializers: BeforeComma
+PackConstructorInitializers: BinPack
+
+# Column and line limits
+ColumnLimit: 120
+Cpp11BracedListStyle: true
+IndentCaseLabels: true
+IndentWidth: 2
+KeepEmptyLines:
+  AtStartOfBlock: true
+MaxEmptyLinesToKeep: 2
+
+# Namespace and pointer formatting
+NamespaceIndentation: None
+PointerAlignment: Left
 
 # Spacing
-SpaceBeforeParens: ControlStatements
-SpaceInEmptyParentheses: false
-SpacesInParentheses: false
-SpacesInSquareBrackets: false
-SpaceInEmptyBlock: false
 SpaceAfterCStyleCast: false
-SpaceAfterLogicalNot: false
 SpaceBeforeAssignmentOperators: true
-SpaceBeforeCaseColon: false
-SpaceBeforeRangeBasedForLoopColon: true
-# SpaceInEmptyBlock: false
+SpaceBeforeParens: Never
+SpacesBeforeTrailingComments: 2
+SpacesInAngles: Never
+SpacesInParens: Never
+SpacesInSquareBrackets: false
+TabWidth: 2
+UseTab: Never
 
-# Declarations
+# Includes and comments
+SortIncludes:
+  Enabled: false
+ReflowComments: Never
 
-SortUsingDeclarations: Lexicographic
-IncludeBlocks: Regroup
-IncludeCategories:
-  - Regex: "^<[^/]+>"
-    Priority: 1
-  - Regex: "^<"
-    Priority: 2
-  - Regex: '^"'
-    Priority: 3
-IncludeIsMainRegex: "([-_](test|unittest))?$"
+# Custom brace wrapping
+BraceWrapping:
+  AfterClass: true
+  AfterControlStatement: Always
+  AfterEnum: true
+  AfterFunction: true
+  AfterNamespace: false
+  AfterStruct: true
+  AfterUnion: true
+  BeforeCatch: true
+  BeforeElse: true
+  IndentBraces: false
 
-# Function declarations and calls
-BinPackArguments: false
-BinPackParameters: BinPack
-AllowAllArgumentsOnNextLine: false
-AllowAllParametersOfDeclarationOnNextLine: false
-BreakAfterReturnType: None
-BreakFunctionDefinitionParameters: false
+# Penalties
+PenaltyExcessCharacter: 1
+PenaltyBreakBeforeFirstCallParameter: 40
+PenaltyBreakFirstLessLess: 1
+PenaltyBreakComment: 30
+PenaltyBreakString: 30
+PenaltyReturnTypeOnItsOwnLine: 9999
+BreakStringLiterals: false
 
-# Expressions
-BreakBeforeBinaryOperators: NonAssignment
-BreakBeforeTernaryOperators: true
-AlignOperands: Align
-AlignAfterOpenBracket: Align
-# AlignConsecutiveAssignments: false
-# AlignConsecutiveDeclarations: false
-AlignTrailingComments: true
+---
+Language: Cpp
+Standard: Latest
 
-# C-specific formatting
-DeriveLineEnding: false
-LineEnding: LF
-IndentCaseLabels: false
-IndentGotoLabels: true
-IndentPPDirectives: None
-PPIndentWidth: 0
-# SortIncludes: CaseSensitive
-
-# Comments
-# ReflowComments: true
-FixNamespaceComments: false
-
-# Misc
-MaxEmptyLinesToKeep: 1
-KeepEmptyLinesAtTheStartOfBlocks: false
-PenaltyBreakAssignment: 4
-PenaltyReturnTypeOnItsOwnLine: 100
+---
+Language: CSharp
