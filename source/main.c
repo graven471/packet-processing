@@ -40,7 +40,7 @@
 #include "rtp/parser.h"
 #include "rtp/serial_number.h"
 #include "sz/arena.h"
-#include "sz/macros.h"
+#include "sz/common.h"
 #include "sz/span.h"
 #include "sz/sz_types.h"
 #include "sz/sz_vector.h"
@@ -112,12 +112,6 @@ int main(int argc, char** argv)
   if(h264_prepare_for_frame(2097152, &h264_frame) != SZ_H264_OK)
     exit(1);
 
-  sz_vector vec = {0};
-  if(sz_vector_init_with_capacity(sizeof(uint32_t), 256, &vec) != SZ_VECTOR_OK)
-    exit(1);
-
-  sz_vector_deinit(&vec);
-
   constexpr u16 nb_pkts = 32;
   /*
      * struct rte_mubf is just a metadata actual data lives at rte_mbuf.buf_addr
@@ -147,7 +141,9 @@ int main(int argc, char** argv)
   out_of_order_t out_of_order_test = {0};
 
   struct rte_mbuf* rx_pkts[nb_pkts];
-  bool             b_is_initialized = false;
+
+  bool                b_is_initialized = false;
+  struct h264_decoder decoder          = {};
 
   while(1)
   {
@@ -159,7 +155,7 @@ int main(int argc, char** argv)
       // L2
       struct rte_ether_hdr* eth = rte_pktmbuf_mtod(pkt, struct rte_ether_hdr*);
 
-      if(UNLIKELY(rte_be_to_cpu_16(eth->ether_type) != RTE_ETHER_TYPE_IPV4))
+      if(unlikely(rte_be_to_cpu_16(eth->ether_type) != RTE_ETHER_TYPE_IPV4))
         continue;
 
       // rte_ether_hdr is always 14 bytes fixed
@@ -184,16 +180,16 @@ int main(int argc, char** argv)
       sz_span rtp_span = sz_span_make(rtp_data, rtp_len);
 
       struct rtp_packet rtp_pkt;
-      if(UNLIKELY(rtp_parse(rtp_span, &rtp_pkt) != RTP_PARSE_OK))
+      if(unlikely(rtp_parse(rtp_span, &rtp_pkt) != RTP_PARSE_OK))
         continue;
 
-      if(UNLIKELY(b_is_initialized && rtp_pkt.sequence_number != out_of_order_test.expected))
-        // handle OoD
-        printf("missing packet prev = %u, expected = %u, got = %u\n", out_of_order_test.prev_seq_num,
-            out_of_order_test.expected, rtp_pkt.sequence_number);
+      // if(unlikely(b_is_initialized && rtp_pkt.sequence_number != out_of_order_test.expected))
+      //   // handle OoD
+      //   printf("missing packet prev = %u, expected = %u, got = %u\n", out_of_order_test.prev_seq_num,
+      //       out_of_order_test.expected, rtp_pkt.sequence_number);
 
       // wip
-      if(h264_get_frame(&rtp_pkt, &h264_frame) != SZ_H264_OK)
+      if(h264_get_frame(&decoder, &rtp_pkt, &h264_frame) != SZ_H264_OK)
         continue;
 
       if(rtp_pkt.marker)
@@ -205,7 +201,7 @@ int main(int argc, char** argv)
         sz_arena_reset(&h264_frame.arena);
       }
 
-      if(UNLIKELY(!b_is_initialized))
+      if(unlikely(!b_is_initialized))
         b_is_initialized = true;
 
       out_of_order_test.prev_seq_num = rtp_pkt.sequence_number;

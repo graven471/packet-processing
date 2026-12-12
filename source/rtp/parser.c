@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "sz/macros.h"
+#include "sz/common.h"
 #include "sz/span.h"
 #include "sz/sz_types.h"
 
@@ -72,7 +72,7 @@ rtp_parse_result rtp_parse(sz_span rtp, struct rtp_packet* _Nonnull out)
   // each `cc` entries occupies 4-byte
   usize offset = RTP_HDR_LEN + (out->cc * 4);
 
-  if(UNLIKELY(x))
+  if(unlikely(x))
   {
     if(rtp.len - offset < 4)
       return RTP_PARSE_TRUNCATED;

@@ -129,6 +129,7 @@ struct h264_sequence_parameter_set
   u8              max_dbp_frames;
   i32             qp_bd_offset_y;
   i32             qp_bd_offset_c;
+  u32             max_pic_order_cnt_lsb;
   struct h264_vui vui;
 };
 
@@ -288,6 +289,7 @@ typedef enum
   SZ_H264_ERR_BAD_DIMENSIONS,       // zero size, crop larger than the picture
   SZ_H264_ERR_BAD_VUI,
   SZ_H264_UNSUPPORTED_FMO,
+  SZ_H264_UNSUPPORTED_FEATURE,
   SZ_H264_ERR_MISSING_PARAMETER_SET,  // slice references an SPS/PPS
 } h264_result;
 
@@ -307,6 +309,7 @@ static inline const char* h264_result_str(h264_result r)
     C(SZ_H264_ERR_TRUNCATED)
     C(SZ_H264_ERR_BAD_NAL)
     C(SZ_H264_UNSUPPORTED_FMO)
+    C(SZ_H264_UNSUPPORTED_FEATURE)
     C(SZ_H264_ERR_OUT_OF_RANGE)
     C(SZ_H264_ERR_UNSUPPORTED_PROFILE)
     C(SZ_H264_ERR_UNSUPPORTED_CHROMA)
@@ -335,4 +338,4 @@ sz_no_discard h264_slice_result h264_parse_slice(sz_span data,
     const u8                                             nal_ref_idc);
 
 h264_result h264_prepare_for_frame(size_t payload_capacity, h264_frame_t* frame);
-h264_result h264_get_frame(const struct rtp_packet* _Nonnull packet, h264_frame_t* frame);
+h264_result h264_get_frame(struct h264_decoder* decoder, const struct rtp_packet* _Nonnull packet, h264_frame_t* frame);
