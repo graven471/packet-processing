@@ -8,16 +8,18 @@
 #include "sz/span.h"
 #include "sz/sz_types.h"
 
-static inline u32 read_u32be(const void *p) {
-    u32 v;
-    memcpy(&v, p, sizeof(v));
-    return be32toh(v);
+static inline u32 read_u32be(const void* p)
+{
+  u32 v;
+  memcpy(&v, p, sizeof(v));
+  return be32toh(v);
 }
 
-static inline u16 read_u16be(const void *p) {
-    u16 v;
-    memcpy(&v, p, sizeof(v));
-    return be16toh(v);
+static inline u16 read_u16be(const void* p)
+{
+  u16 v;
+  memcpy(&v, p, sizeof(v));
+  return be16toh(v);
 }
 
 // definition:
@@ -26,9 +28,10 @@ static inline u16 read_u16be(const void *p) {
 //  It doesn't guarantee delivery or timing it just packages the data so it can be played back
 //  correctly at the receiver.
 
-rtp_parse_result rtp_parse(sz_span rtp, struct rtp_packet *_Nonnull out) {
-    // [RTP header 12 bytes] [RTP payload]
-    /*
+rtp_parse_result rtp_parse(sz_span rtp, struct rtp_packet* _Nonnull out)
+{
+  // [RTP header 12 bytes] [RTP payload]
+  /*
        0                   1                   2                   3
        0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
       +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
@@ -44,64 +47,66 @@ rtp_parse_result rtp_parse(sz_span rtp, struct rtp_packet *_Nonnull out) {
       RTP header according to RFC 3550
      */
 
-    if (rtp.len < RTP_HDR_LEN)
-        return RTP_PARSE_TRUNCATED;
+  if(rtp.len < RTP_HDR_LEN)
+    return RTP_PARSE_TRUNCATED;
 
-    sz_span rtp_hdr = sz_span_subspan(rtp, 0, RTP_HDR_LEN);
+  sz_span rtp_hdr = sz_span_subspan(rtp, 0, RTP_HDR_LEN);
 
-    if (((*sz_span_first(rtp_hdr) >> 6) & 0x03) != 2)
-        return RTP_PARSE_INVALID_VERSION;
+  if(((*sz_span_first(rtp_hdr) >> 6) & 0x03) != 2)
+    return RTP_PARSE_INVALID_VERSION;
 
-    u8 p = (*sz_span_first(rtp_hdr) >> 5) & 0x01;
-    u8 x = (*sz_span_first(rtp_hdr) >> 4) & 0x01;
-    out->cc = *sz_span_first(rtp_hdr) & 0x0F;
+  u8 p    = (*sz_span_first(rtp_hdr) >> 5) & 0x01;
+  u8 x    = (*sz_span_first(rtp_hdr) >> 4) & 0x01;
+  out->cc = *sz_span_first(rtp_hdr) & 0x0F;
 
-    out->marker = (*sz_span_at(rtp_hdr, 1) >> 7) & 0x01;
-    out->payload_type = *sz_span_at(rtp_hdr, 1) & 0x7F;
+  out->marker       = (*sz_span_at(rtp_hdr, 1) >> 7) & 0x01;
+  out->payload_type = *sz_span_at(rtp_hdr, 1) & 0x7F;
 
-    u16 raw;
-    memcpy(&raw, sz_span_at(rtp_hdr, 2), sizeof(u16));
-    out->sequence_number = be16toh(raw);
+  u16 raw;
+  memcpy(&raw, sz_span_at(rtp_hdr, 2), sizeof(u16));
+  out->sequence_number = be16toh(raw);
 
-    out->timestamp = read_u32be(sz_span_at(rtp_hdr, 4));
-    out->ssrc = read_u32be(sz_span_at(rtp_hdr, 8));
+  out->timestamp = read_u32be(sz_span_at(rtp_hdr, 4));
+  out->ssrc      = read_u32be(sz_span_at(rtp_hdr, 8));
 
-    // each `cc` entries occupies 4-byte
-    usize offset = RTP_HDR_LEN + (out->cc * 4);
+  // each `cc` entries occupies 4-byte
+  usize offset = RTP_HDR_LEN + (out->cc * 4);
 
-    if (UNLIKELY(x)) {
-        if (rtp.len - offset < 4)
-            return RTP_PARSE_TRUNCATED;
+  if(UNLIKELY(x))
+  {
+    if(rtp.len - offset < 4)
+      return RTP_PARSE_TRUNCATED;
 
-        // Extension length is in 32-bit words.
-        u16 ext_len = read_u16be(rtp.ptr + offset + 2);
+    // Extension length is in 32-bit words.
+    u16 ext_len = read_u16be(rtp.ptr + offset + 2);
 
-        usize ext_size = 4 + (usize)ext_len * 4;
+    usize ext_size = 4 + (usize)ext_len * 4;
 
-        if (ext_size > rtp.len - offset)
-            return RTP_PARSE_TRUNCATED;
+    if(ext_size > rtp.len - offset)
+      return RTP_PARSE_TRUNCATED;
 
-        offset += ext_size;
-    }
+    offset += ext_size;
+  }
 
-    // nal starts from RTP_HDR_LEN + csrc_size
-    if (sz_span_size(rtp) < offset)
-        return RTP_PARSE_TRUNCATED;
+  // nal starts from RTP_HDR_LEN + csrc_size
+  if(sz_span_size(rtp) < offset)
+    return RTP_PARSE_TRUNCATED;
 
-    usize payload_len = sz_span_size(rtp) - offset;
+  usize payload_len = sz_span_size(rtp) - offset;
 
-    if (p) {
-        if (payload_len == 0)
-            return RTP_PARSE_INVALID_PADDING;
+  if(p)
+  {
+    if(payload_len == 0)
+      return RTP_PARSE_INVALID_PADDING;
 
-        const u8 padding_len = *sz_span_last(rtp);
-        payload_len -= padding_len;
-    }
+    const u8 padding_len = *sz_span_last(rtp);
+    payload_len -= padding_len;
+  }
 
-    out->payload = sz_span_subspan(rtp, offset, payload_len);
+  out->payload = sz_span_subspan(rtp, offset, payload_len);
 
-    if (sz_span_is_null(out->payload))
-        return RTP_PARSE_TRUNCATED; /* (todo): change error code */
+  if(sz_span_is_null(out->payload))
+    return RTP_PARSE_TRUNCATED; /* (todo): change error code */
 
-    return RTP_PARSE_OK;
+  return RTP_PARSE_OK;
 }

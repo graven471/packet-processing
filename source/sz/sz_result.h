@@ -6,14 +6,16 @@
 
 #include <stdlib.h>
 
-#define sz_define_result(name, T, E)                                                               \
-    typedef struct {                                                                               \
-        bool ok;                                                                                   \
-        union {                                                                                    \
-            T data;                                                                                \
-            E error;                                                                               \
-        };                                                                                         \
-    } name
+#define sz_define_result(name, T, E)                                                                                   \
+  typedef struct                                                                                                       \
+  {                                                                                                                    \
+    bool ok;                                                                                                           \
+    union                                                                                                              \
+    {                                                                                                                  \
+      T data;                                                                                                          \
+      E error;                                                                                                         \
+    };                                                                                                                 \
+  } name
 
 #define sz_ok(R, ...) ((R){.ok = true, .data = __VA_ARGS__})
 #define sz_err(R, ...) ((R){.ok = false, .error = __VA_ARGS__})
@@ -24,79 +26,81 @@
 #define sz_value(r) ((r).data)
 #define sz_error(r) ((r).error)
 
-#define sz_unwrap(r)                                                                               \
-    __extension__({                                                                                \
-        auto sz_r_ = (r);                                                                          \
-        if (!sz_r_.ok)                                                                             \
-            abort();                                                                               \
-        sz_r_.data;                                                                                \
-    })
+#define sz_unwrap(r)                                                                                                   \
+  __extension__({                                                                                                      \
+    auto sz_r_ = (r);                                                                                                  \
+    if(!sz_r_.ok)                                                                                                      \
+      abort();                                                                                                         \
+    sz_r_.data;                                                                                                        \
+  })
 
-#define sz_unwrap_err(r)                                                                           \
-    __extension__({                                                                                \
-        auto sz_r_ = (r);                                                                          \
-        if (sz_r_.ok)                                                                              \
-            abort();                                                                               \
-        sz_r_.error;                                                                               \
-    })
+#define sz_unwrap_err(r)                                                                                               \
+  __extension__({                                                                                                      \
+    auto sz_r_ = (r);                                                                                                  \
+    if(sz_r_.ok)                                                                                                       \
+      abort();                                                                                                         \
+    sz_r_.error;                                                                                                       \
+  })
 
-#define sz_unwrap_or(r, fallback)                                                                  \
-    __extension__({                                                                                \
-        auto sz_r_ = (r);                                                                          \
-        sz_r_.ok ? sz_r_.data : (fallback);                                                        \
-    })
+#define sz_unwrap_or(r, fallback)                                                                                      \
+  __extension__({                                                                                                      \
+    auto sz_r_ = (r);                                                                                                  \
+    sz_r_.ok ? sz_r_.data : (fallback);                                                                                \
+  })
 
-#define sz_try(R, expr)                                                                            \
-    __extension__({                                                                                \
-        __auto_type sz_r_ = (expr);                                                                \
-        if (__builtin_expect(!sz_r_.ok, 0))                                                        \
-            return sz_err(R, sz_r_.error);                                                         \
-        sz_r_.data;                                                                                \
-    })
+#define sz_try(R, expr)                                                                                                \
+  __extension__({                                                                                                      \
+    __auto_type sz_r_ = (expr);                                                                                        \
+    if(__builtin_expect(!sz_r_.ok, 0))                                                                                 \
+      return sz_err(R, sz_r_.error);                                                                                   \
+    sz_r_.data;                                                                                                        \
+  })
 
-#define sz_try_same(expr)                                                                          \
-    __extension__({                                                                                \
-        auto sz_r_ = (expr);                                                                       \
-        if (!sz_r_.ok)                                                                             \
-            return sz_r_;                                                                          \
-        sz_r_.data;                                                                                \
-    })
+#define sz_try_same(expr)                                                                                              \
+  __extension__({                                                                                                      \
+    auto sz_r_ = (expr);                                                                                               \
+    if(!sz_r_.ok)                                                                                                      \
+      return sz_r_;                                                                                                    \
+    sz_r_.data;                                                                                                        \
+  })
 
-#define sz_map(R, expr, fn)                                                                        \
-    __extension__({                                                                                \
-        auto sz_r_ = (expr);                                                                       \
-        sz_r_.ok ? sz_ok(R, (fn)(sz_r_.data)) : sz_err(R, sz_r_.error);                            \
-    })
+#define sz_map(R, expr, fn)                                                                                            \
+  __extension__({                                                                                                      \
+    auto sz_r_ = (expr);                                                                                               \
+    sz_r_.ok ? sz_ok(R, (fn)(sz_r_.data)) : sz_err(R, sz_r_.error);                                                    \
+  })
 
-#define sz_map_err(R, expr, fn)                                                                    \
-    __extension__({                                                                                \
-        auto sz_r_ = (expr);                                                                       \
-        sz_r_.ok ? sz_ok(R, sz_r_.data) : sz_err(R, (fn)(sz_r_.error));                            \
-    })
+#define sz_map_err(R, expr, fn)                                                                                        \
+  __extension__({                                                                                                      \
+    auto sz_r_ = (expr);                                                                                               \
+    sz_r_.ok ? sz_ok(R, sz_r_.data) : sz_err(R, (fn)(sz_r_.error));                                                    \
+  })
 
-#define sz_and_then(R, expr, fn)                                                                   \
-    __extension__({                                                                                \
-        auto sz_r_ = (expr);                                                                       \
-        sz_r_.ok ? (fn)(sz_r_.data) : sz_err(R, sz_r_.error);                                      \
-    })
+#define sz_and_then(R, expr, fn)                                                                                       \
+  __extension__({                                                                                                      \
+    auto sz_r_ = (expr);                                                                                               \
+    sz_r_.ok ? (fn)(sz_r_.data) : sz_err(R, sz_r_.error);                                                              \
+  })
 
-#define sz_try_assign(R, dst, expr)                                                                \
-    do {                                                                                           \
-        auto sz_r_ = (expr);                                                                       \
-        if (!sz_r_.ok)                                                                             \
-            return sz_err(R, sz_r_.error);                                                         \
-        (dst) = sz_r_.data;                                                                        \
-    } while (0)
+#define sz_try_assign(R, dst, expr)                                                                                    \
+  do                                                                                                                   \
+  {                                                                                                                    \
+    auto sz_r_ = (expr);                                                                                               \
+    if(!sz_r_.ok)                                                                                                      \
+      return sz_err(R, sz_r_.error);                                                                                   \
+    (dst) = sz_r_.data;                                                                                                \
+  } while(0)
 
-#define sz_try_cleanup(R, expr, ...)                                                               \
-    __extension__({                                                                                \
-        auto sz_r_ = (expr);                                                                       \
-        if (!sz_r_.ok) {                                                                           \
-            __VA_ARGS__;                                                                           \
-            return sz_err(R, sz_r_.error);                                                         \
-        }                                                                                          \
-        sz_r_.data;                                                                                \
-    })
+#define sz_try_cleanup(R, expr, ...)                                                                                   \
+  __extension__({                                                                                                      \
+    auto sz_r_ = (expr);                                                                                               \
+    if(!sz_r_.ok)                                                                                                      \
+    {                                                                                                                  \
+      __VA_ARGS__;                                                                                                     \
+      return sz_err(R, sz_r_.error);                                                                                   \
+    }                                                                                                                  \
+    sz_r_.data;                                                                                                        \
+  })
 
 /*
  examples:
